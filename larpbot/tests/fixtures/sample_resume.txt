@@ -1,0 +1,29 @@
+Jordan Rivera
+Austin, TX | jordan.rivera@example.com | github.com/jrivera-example
+
+SUMMARY
+Data analyst moving into machine learning engineering. Three years turning messy operational data into dashboards and forecasts that teams actually use.
+
+EXPERIENCE
+Data Analyst, Northwind Logistics (2023 - Present)
+- Built a demand forecasting model in Python (scikit-learn) that cut warehouse overstock by 12%.
+- Automated weekly reporting with SQL and Airflow, saving the ops team about 6 hours a week.
+- Partnered with three regional managers to define KPIs and ship a Tableau dashboard used daily.
+
+Operations Intern, Contoso Retail (Summer 2022)
+- Cleaned and merged five years of point-of-sale data (2M rows) in pandas.
+- Presented a pricing analysis to the VP of Operations that informed the holiday promo plan.
+
+PROJECTS
+TrailMix - hiking trail recommender
+- Content-based recommender using TF-IDF and cosine similarity over 8,000 trail descriptions.
+- Deployed as a Gradio app; 300 users in the first month from a Reddit post.
+
+Resume Sentiment Classifier
+- Logistic regression written from scratch in numpy, 80% test accuracy on labeled reviews.
+
+EDUCATION
+B.S. Statistics, University of Texas at Austin (2023)
+
+SKILLS
+Python, SQL, pandas, scikit-learn, numpy, Airflow, Tableau, Git, statistics, A/B testing

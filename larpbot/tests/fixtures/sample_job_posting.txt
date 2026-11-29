@@ -1,0 +1,16 @@
+Junior Machine Learning Engineer - Lakeside Health (Remote)
+
+About the role
+You'll join a four-person ML team building models that predict patient no-shows and help clinics schedule better.
+
+What you'll do
+- Train, evaluate, and ship classification models in Python
+- Build data pipelines that feed our models from a Postgres warehouse
+- Work with clinic operations staff to turn their questions into measurable metrics
+- Monitor models in production and explain results to non-technical stakeholders
+
+What we're looking for
+- 1-3 years with Python and SQL
+- Hands-on experience with scikit-learn or a similar ML library
+- Comfort with experiment design and evaluation metrics (precision/recall, AUC)
+- Bonus: experience with Docker, cloud deployment, or healthcare data

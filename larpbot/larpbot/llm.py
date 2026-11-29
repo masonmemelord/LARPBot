@@ -1,0 +1,57 @@
+"""Thin wrapper around the local Ollama server (http://localhost:11434).
+
+Two jobs:
+  * chat()  - ask the local LLM to write something
+  * embed() - turn texts into vectors for retrieval
+"""
+
+import numpy as np
+import ollama
+
+from .config import CHAT_MODEL, EMBED_MODEL
+
+
+def chat(system: str, user: str, temperature: float = 0.3) -> str:
+    response = ollama.chat(
+        model=CHAT_MODEL,
+        messages=[
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+        options={"temperature": temperature},
+        think=False,  # qwen3 "thinking" mode is slow on laptops; off for now
+    )
+    text = response.message.content
+    # Older qwen3 downloads ignore think=False and put their reasoning in the
+    # reply anyway. Keep only what comes after the closing tag.
+    if "</think>" in text:
+        text = text.split("</think>", 1)[1]
+    return text.strip()
+
+
+def embed(texts: list[str], kind: str) -> np.ndarray:
+    """Embed a batch of texts. Returns an array of shape (len(texts), dim).
+
+    `kind` is "document" (things we store) or "query" (things we search with).
+    nomic-embed-text was trained with these task prefixes, and retrieval
+    quality drops noticeably if you leave them off.
+    """
+    if kind not in {"document", "query"}:
+        raise ValueError("kind must be 'document' or 'query'")
+    prefix = "search_document: " if kind == "document" else "search_query: "
+    response = ollama.embed(model=EMBED_MODEL, input=[prefix + t for t in texts])
+    return np.asarray(response.embeddings, dtype=np.float32)
+
+
+def check_models() -> list[str]:
+    """Return a list of problems (empty if Ollama and both models are ready)."""
+    try:
+        installed = {m.model for m in ollama.list().models}
+    except Exception:
+        return ["Ollama isn't running. Start the Ollama app (or run `ollama serve`)."]
+    problems = []
+    for name in (CHAT_MODEL, EMBED_MODEL):
+        tagged = name if ":" in name else f"{name}:latest"
+        if tagged not in installed:
+            problems.append(f"Model {name!r} not installed. Run: ollama pull {name}")
+    return problems
