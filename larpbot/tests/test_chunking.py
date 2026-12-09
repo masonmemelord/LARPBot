@@ -60,3 +60,27 @@ def test_single_long_line_still_bounded():
     chunks = chunk_text(blob, max_chars=300)
     assert all(len(c.text) <= 300 for c in chunks)
     assert sum(c.text.count("word") for c in chunks) >= 400
+
+@pytest.mark.parametrize("max_chars", [200, 500])
+def test_entries_split_without_blank_lines(max_chars):
+    resume = "\n".join([
+        "EXPERIENCE",
+        "Northwind",
+        "Software Engineer",
+        "- Built pricing analysis dashboards",
+        "Contoso",
+        "Data Analyst",
+        "- Developed sales forecasting models",
+    ])
+
+    chunks = chunk_text(resume, max_chars=max_chars)
+
+    northwind = [c for c in chunks if "Northwind" in c.text]
+    assert northwind
+    assert any("pricing analysis" in c.text for c in northwind)
+
+    contoso = [c for c in chunks if "Contoso" in c.text]
+    assert contoso
+    assert any("sales forecasting" in c.text for c in contoso)
+
+    assert not [c for c in chunks if "Northwind" in c.text and "Contoso" in c.text]

@@ -2,6 +2,7 @@
 
 import numpy as np
 import pytest
+import math
 
 from larpbot.chunking import Chunk
 from larpbot.retrieval import VectorIndex
@@ -54,3 +55,24 @@ def test_length_of_stored_vectors_does_not_matter():
 
 def test_k_larger_than_index(index):
     assert len(index.search(np.array([1.0, 0.0, 0.0]), k=99)) == 4
+
+def test_zero_vector_chunk_does_not_rank_first():
+    chunks = [Chunk("zero"), Chunk("sql"), Chunk("sales"), Chunk("python+sql")]
+    vectors = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 1.0, 0.0],
+        ]
+    )
+    results = VectorIndex(chunks, vectors).search(np.array([1.0, 0.0, 0.0]), k=4)
+
+    assert results[0][0].text != "zero"
+    assert all(not math.isnan(score) for _, score in results)
+
+def test_k_zero_returns_nothing():
+    chunks = [Chunk("python"), Chunk("sql")]
+    vectors = np.array([[1.0, 0.0], [0.0, 1.0]])
+    results = VectorIndex(chunks, vectors).search(np.array([1.0, 0.0]), k=0)
+    assert results == []

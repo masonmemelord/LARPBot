@@ -35,16 +35,12 @@ class VectorIndex:
             raise ValueError("Query vector must not be zero.")
         normalized_query = query_vector / query_norm
 
-        # Normalize the chunk vectors
-        chunk_norms = np.linalg.norm(self.vectors, axis=1)
-        normalized_chunks = self.vectors / chunk_norms[:, np.newaxis]
-
         # Compute cosine similarities
-        similarities = normalized_chunks @ normalized_query
+        similarities = self.vectors @ normalized_query
 
         # Get the indices of the top k similarities
-        top_k_indices = np.argsort(similarities)[-k:][::-1]
+        top_k_indices = np.argsort(similarities)[::-1][:k]
 
         # Prepare the results
-        results = [(self.chunks[i], similarities[i]) for i in top_k_indices]
-        return float(results)
+        results = [(self.chunks[i], float(similarities[i])) for i in top_k_indices]
+        return results

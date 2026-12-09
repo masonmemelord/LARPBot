@@ -3,9 +3,10 @@
     resume + extra docs ──chunk_text──> chunks ──embed──> VectorIndex
     job posting ──embed(query)──> search ──> top-k evidence
     evidence + posting + goals ──LLM x4──> resume / critique / letter / outreach
+    each section ──postprocess──> cleaned text + "check before sending" warnings
 """
 
-from . import llm, prompts
+from . import llm, postprocess, prompts
 from .chunking import Chunk, chunk_text
 from .config import MAX_CHUNK_CHARS, TOP_K
 from .retrieval import VectorIndex
@@ -44,9 +45,26 @@ SECTIONS = {
 }
 
 
-def generate_section(name: str, posting: str, goals: str, evidence: Evidence, resume: str) -> str:
+def generate_section(
+    name: str, posting: str, goals: str, evidence: Evidence, resume: str, candidate: str = ""
+) -> str:
     _title, system, needs_resume = SECTIONS[name]
     message = prompts.user_message(
-        posting, goals, format_evidence(evidence), resume if needs_resume else ""
+        posting, goals, format_evidence(evidence), resume if needs_resume else "", candidate
     )
     return llm.chat(system, message)
+
+
+def build_section(
+    name: str, posting: str, goals: str, evidence: Evidence, resume: str,
+    extras: list[str] = (), candidate: str = "",
+) -> tuple[str, list[str]]:
+    """Generate one section, clean it, and check it. Returns (text, warnings).
+
+    The guardrails check against everything the user gave us, not just the
+    evidence this section saw: a true fact from the full resume isn't a fabrication.
+    """
+    raw = generate_section(name, posting, goals, evidence, resume, candidate)
+    text = postprocess.clean(name, raw, candidate)
+    sources = [resume, *extras, posting, goals, candidate]
+    return text, postprocess.warnings(text, sources)

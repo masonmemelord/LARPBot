@@ -73,6 +73,7 @@ def chunk_text(text: str, max_chars: int = 500) -> list[Chunk]:
         chunks = []
         current_section = ""
         current_chunk = ""
+        prev_was_bullet = False  # was the previous non-blank line a "- " bullet?
 
         for line in lines:
             stripped_line = line.strip()
@@ -81,8 +82,9 @@ def chunk_text(text: str, max_chars: int = 500) -> list[Chunk]:
                 if current_chunk: #save the current chunk (since it'd be the end of it)
                     chunks.append(Chunk(text=current_chunk.strip(), section=current_section))
                     current_chunk = ""
+                prev_was_bullet = False
                 continue  # Skip empty lines
-                
+
             # Check if the line is a heading
             if is_heading(stripped_line):
                 # If there's an existing chunk, save it before changing section
@@ -90,7 +92,18 @@ def chunk_text(text: str, max_chars: int = 500) -> list[Chunk]:
                     chunks.append(Chunk(text=current_chunk.strip(), section=current_section))
                     current_chunk = ""
                 current_section = stripped_line.lower()  # Store section in lowercase
+                prev_was_bullet = False
             else:
+                # Entry boundary: a non-bullet line right after a bullet line
+                # starts a new job/project (PDF text has no blank lines between
+                # entries). Save the finished entry, then fall through and add
+                # this line as the start of the next one.
+                is_bullet = stripped_line.startswith("- ")
+                if prev_was_bullet and not is_bullet and current_chunk:
+                    chunks.append(Chunk(text=current_chunk.strip(), section=current_section))
+                    current_chunk = ""
+                prev_was_bullet = is_bullet
+
                 # Add the line to the current chunk if it fits
                 if len(current_chunk) + len(stripped_line) + 1 <= max_chars:
                     current_chunk += stripped_line + "\n"

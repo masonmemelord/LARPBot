@@ -10,7 +10,8 @@ import gradio as gr
 
 from larpbot import llm
 from larpbot.ingest import SUPPORTED, read_file
-from larpbot.packet import SECTIONS, build_index, retrieve_evidence, generate_section
+from larpbot.packet import SECTIONS, build_index, build_section, retrieve_evidence
+from larpbot.postprocess import format_warnings
 
 
 def read_and_discard(path: str | None) -> str:
@@ -34,7 +35,7 @@ def evidence_table(evidence) -> str:
     return "\n".join(rows)
 
 
-def run(resume_file, extra_files, goals, posting):
+def run(resume_file, extra_files, name, goals, posting):
     outputs = {name: "" for name in SECTIONS}
     status, evidence_md = "", ""
 
@@ -63,12 +64,19 @@ def run(resume_file, extra_files, goals, posting):
     evidence = retrieve_evidence(index, posting)
     evidence_md = evidence_table(evidence)
 
-    for name, (title, _prompt, _needs_resume) in SECTIONS.items():
+    flagged = 0
+    for section, (title, _prompt, _needs_resume) in SECTIONS.items():
         status = f"Writing: {title}..."
         yield snapshot()
-        outputs[name] = generate_section(name, posting, goals, evidence, resume)
+        text, found = build_section(
+            section, posting, goals, evidence, resume, extras, name or ""
+        )
+        outputs[section] = text + format_warnings(found)
+        flagged += len(found)
 
     status = "Done. Review everything before you send it."
+    if flagged:
+        status += f" **⚠️ {flagged} item(s) to check:** see the bottom of each tab."
     yield snapshot()
 
 
@@ -83,6 +91,7 @@ with gr.Blocks(title="LARPBot") as demo:
                 label="More experience (optional): old resumes, project write-ups, reviews",
                 file_types=file_types, file_count="multiple", type="filepath",
             )
+            name_in = gr.Textbox(label="Your name (for sign-offs)", lines=1)
             goals_in = gr.Textbox(label="Your goals", lines=3,
                                   placeholder="Target roles, companies, what you want next...")
             posting_in = gr.Textbox(label="Job posting", lines=12,
@@ -98,7 +107,7 @@ with gr.Blocks(title="LARPBot") as demo:
                 with gr.Tab("Evidence used"):
                     evidence_out = gr.Markdown()
 
-    go.click(run, [resume_in, extras_in, goals_in, posting_in],
+    go.click(run, [resume_in, extras_in, name_in, goals_in, posting_in],
              [status_out, evidence_out, *section_outs])
 
 if __name__ == "__main__":
