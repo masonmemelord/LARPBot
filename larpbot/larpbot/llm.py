@@ -8,25 +8,38 @@ Two jobs:
 import numpy as np
 import ollama
 
-from .config import CHAT_MODEL, EMBED_MODEL
+from .config import CHAT_MODEL, EMBED_MODEL, MAX_TOKENS, NUM_CTX
 
 
-def chat(system: str, user: str, temperature: float = 0.3) -> str:
-    response = ollama.chat(
-        model=CHAT_MODEL,
-        messages=[
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ],
-        options={"temperature": temperature},
-        think=False,  # qwen3 "thinking" mode is slow on laptops; off for now
-    )
-    text = response.message.content
-    # Older qwen3 downloads ignore think=False and put their reasoning in the
-    # reply anyway. Keep only what comes after the closing tag.
-    if "</think>" in text:
-        text = text.split("</think>", 1)[1]
-    return text.strip()
+def chat(system: str, user: str, temperature: float = 0.3, attempts: int = 2) -> str:
+    """Ask the local LLM. Retries once if it runs out of room: how long qwen3
+    reasons varies a lot from run to run, so a second try usually fits."""
+    for _ in range(attempts):
+        response = ollama.chat(
+            model=CHAT_MODEL,
+            messages=[
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            options={"temperature": temperature, "num_ctx": NUM_CTX, "num_predict": MAX_TOKENS},
+            think=False,  # qwen3 "thinking" mode is slow on laptops; off for now
+        )
+        # Hit MAX_TOKENS: either still reasoning (no answer at all) or the answer
+        # was cut off. Ollama's template opens the <think> tag itself, so a cut-off
+        # reply has no tag in it: done_reason is the only reliable signal.
+        if getattr(response, "done_reason", None) == "length":
+            continue
+        text = response.message.content
+        # Older qwen3 downloads ignore think=False and put their reasoning in the
+        # reply anyway. Keep only what comes after the closing tag.
+        if "</think>" in text:
+            text = text.split("</think>", 1)[1]
+        return text.strip()
+    raise OutOfRoom("The model ran out of room before it finished. Click Build again.")
+
+
+class OutOfRoom(RuntimeError):
+    """The model used its whole token budget before writing an answer."""
 
 
 def embed(texts: list[str], kind: str) -> np.ndarray:

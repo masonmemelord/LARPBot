@@ -52,7 +52,12 @@ def generate_section(
     message = prompts.user_message(
         posting, goals, format_evidence(evidence), resume if needs_resume else "", candidate
     )
-    return llm.chat(system, message)
+    return llm.chat(system, message, temperature=TEMPERATURE.get(name, 0.3))
+
+
+# Rewriting a whole resume is copying with edits: randomness only drops or
+# alters entries (see eval/fabrications-after-2026-12-09.md), so keep it low.
+TEMPERATURE = {"resume": 0.1}
 
 
 def build_section(
@@ -66,5 +71,9 @@ def build_section(
     """
     raw = generate_section(name, posting, goals, evidence, resume, candidate)
     text = postprocess.clean(name, raw, candidate)
+    if name == "resume":
+        text = postprocess.with_header(text, resume)
     sources = [resume, *extras, posting, goals, candidate]
-    return text, postprocess.warnings(text, sources)
+    titles = postprocess.entry_titles(resume, MAX_CHUNK_CHARS) if name == "resume" else []
+    found = postprocess.warnings(text, sources, titles) + postprocess.length_warnings(name, text)
+    return text, found

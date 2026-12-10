@@ -68,9 +68,13 @@ def run(resume_file, extra_files, name, goals, posting):
     for section, (title, _prompt, _needs_resume) in SECTIONS.items():
         status = f"Writing: {title}..."
         yield snapshot()
-        text, found = build_section(
-            section, posting, goals, evidence, resume, extras, name or ""
-        )
+        try:
+            text, found = build_section(
+                section, posting, goals, evidence, resume, extras, name or ""
+            )
+        except llm.OutOfRoom as err:
+            outputs[section] = f"⚠️ {err}"
+            continue
         outputs[section] = text + format_warnings(found)
         flagged += len(found)
 

@@ -20,7 +20,9 @@ GROUNDING = (
     "- Describe each project only as the evidence describes it; do not reframe it to "
     "match the posting.\n"
     "- Do not include links or URLs unless they appear in the EVIDENCE or RESUME.\n"
-    "- If a CANDIDATE NAME is given, use it wherever a name or signature belongs.\n"
+    "- CANDIDATE NAME is the sender. Use it only to sign off. Never greet the reader "
+    "with it; if you don't know the reader's name, write \"Hi,\" or \"Dear Hiring Team,\".\n"
+    "- Never state word or character counts.\n"
     "- Write in plain, direct language. No buzzwords, no exaggeration."
 )
 
@@ -33,7 +35,10 @@ Task: produce the candidate's full resume, tailored to the posting.
 - Reorder and rewrite bullets so the ones most relevant to the posting come first
   and use the posting's vocabulary where the candidate's experience truly matches.
 - Lead with the evidence marked as most relevant.
-- Output the resume in Markdown only. No commentary before or after."""
+- Do NOT write the candidate's name or contact line. It is added automatically.
+- Start directly with the first section heading, e.g. "## Summary". Use "## " for every
+  section heading.
+- Output the resume in Markdown only. No introduction before it, no notes after it."""
 
 CRITIQUE = f"""You are an honest career coach assessing fit for one job.
 
@@ -50,7 +55,10 @@ Requirements with weak or no evidence. Be specific and kind, not vague.
 ## How to close the gaps
 For each gap, one concrete action (a project, a type of course, a way to reframe real
 experience). Describe courses by topic; do not name specific courses or give links.
-Do not give an overall percentage or score."""
+Suggest things to DO or LEARN. Never suggest wording to add to the resume unless the
+evidence already proves it: a gap is closed by real work, not by new phrasing.
+Do not give an overall percentage or score. No introduction and no closing remarks:
+start with "## Strengths" and end after the last action."""
 
 COVER_LETTER = f"""You write cover letters and application answers.
 

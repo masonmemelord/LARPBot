@@ -24,3 +24,26 @@ def find_unsupported_urls(output: str, sources: list[str]) -> list[str]:
 
     return sorted(unsupported)
 
+def find_missing_entries(output: str, titles: list[str], threshold: float = 0.5) -> list[str]:
+    """Return the titles whose capitalized words mostly don't appear in `output`."""
+    missing = []
+    output_words = set(re.findall(r'\b\w+\b', output.lower()))
+    for title in titles:
+        capitalized_words = re.findall(r'\b[A-Z]\w*\b', title) #finds all capitalized words first in title
+        title_words = [word.lower() for word in capitalized_words] #lowercases all words in title tooutput match
+        if not title_words:
+            continue
+        match_count = sum(1 for word in title_words if word in output_words) #adds matches between title and output
+        if match_count / len(title_words) < threshold: 
+            missing.append(title)
+    return missing
+
+def over_limit(text: str, limit: int, unit: str = "words") -> int:
+    """How far `text` is over `limit`: 0 if within it. `unit` is "words" or "chars"."""
+    if unit == "words":
+        count = len(re.findall(r"\b[\w]+(?:[-'][\w]+)*\b", text))
+    elif unit == "chars":
+        count = len(text)
+    else:
+        raise ValueError("unit must be 'words' or 'chars'")
+    return max(0, count - limit)
