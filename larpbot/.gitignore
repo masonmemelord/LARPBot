@@ -3,3 +3,4 @@ __pycache__/
 *.pyc
 .gradio/
 /tests
+.DS_Store

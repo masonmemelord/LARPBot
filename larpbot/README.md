@@ -9,7 +9,7 @@ outreach drafts. Everything runs on your own computer.
 1. Install [Ollama](https://ollama.com/download) and open it.
 2. Download the two models (about 3 GB total):
    ```
-   ollama pull qwen3:4b
+   ollama pull qwen3:4b-instruct
    ollama pull nomic-embed-text
    ```
 3. Install [uv](https://docs.astral.sh/uv/), then from this folder:
