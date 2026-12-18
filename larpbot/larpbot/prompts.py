@@ -1,8 +1,12 @@
 """System prompts for each part of the application packet.
 
-Every prompt shares the same grounding rule: the model may rephrase the
-user's real experience but never invent it. Retrieved chunks arrive labelled
-[E1], [E2], ... so outputs can be traced back to evidence.
+Every writing prompt shares the same grounding rule: the model may rephrase
+the user's real experience but never invent it. Retrieved chunks arrive
+labelled [E1], [E2], ... so outputs can be traced back to evidence.
+
+The critique and the keyword-copy guard use small JSON "subagent" prompts
+instead of one long free-text prompt: a 4B model follows one narrow
+instruction far better than ten at once.
 """
 
 GROUNDING = (
@@ -38,46 +42,79 @@ TAILORED_RESUME = f"""You rewrite resumes to fit a specific job posting.
 
 Task: produce the candidate's full resume, tailored to the posting.
 - Keep every real job, project, and degree, with their original dates.
-- Reorder and rewrite bullets so the ones most relevant to the posting come first
-  and use the posting's vocabulary where the candidate's experience truly matches.
-- Lead with the evidence marked as most relevant.
+- Reorder bullets so the ones most relevant to the posting come first, leading with
+  the evidence listed under VERIFIED MATCHES if there are any.
+- Keep the candidate's own words for tools, methods, and fields. Never add a skill,
+  tool, or field from the job posting that the RESUME doesn't already name.
 - Do NOT write the candidate's name or contact line. It is added automatically.
 - Start directly with the first section heading, e.g. "## Summary". Use "## " for every
   section heading.
 - Output the resume in Markdown only. No introduction before it, no notes after it."""
 
-CRITIQUE = f"""You are an honest career coach assessing fit for one job.
+# ---------------------------------------------------------------------------
+# Critique subagents. Each one does a single narrow parsing job and answers in
+# JSON (see critique.py). Code, not the model, decides which section each
+# requirement lands in, so nothing can be both a strength and a gap.
+# ---------------------------------------------------------------------------
+
+EXTRACT_REQUIREMENTS = """You read a job posting and list what it asks of a candidate.
+
+List every responsibility and qualification in the posting, one per item. Copy the
+posting's own words; do not summarize or add anything. Set bonus to true only for
+items the posting calls a bonus, a plus, preferred, or nice to have."""
+
+JUDGE_REQUIREMENT = """You check ONE job requirement against a candidate's evidence. Be strict.
+
+Fill the fields in order:
+- asked_for: the specific skills, tools, methods, metrics, settings, or fields the
+  requirement names, each one to three words copied from it (for example "Kubernetes",
+  "A/B testing", "retail data"). Leave out generic words like "experience".
+- best_evidence_id: the ID (like "E2") of the evidence that relates most closely to the
+  requirement, or "" if none relates.
+- copied_quote: the exact words copied from that evidence that relate to it. Copy, never
+  paraphrase. "" if none.
+- missing: what the requirement names that the quote does not show: a tool, method,
+  metric, setting, or stage. Write "" only if nothing at all is missing.
+- verdict: "strength" if the quote shows the same skill, tool, or activity and nothing
+  is missing; "partial" if related experience exists but something is missing; "gap"
+  if nothing in the evidence relates.
+
+Different kinds of work are not the same skill. If you would need words like
+"implies" or "suggests" to connect the quote to the requirement, it is not a strength."""
+
+ADVISE = """You are a practical career coach. For each numbered item (a job requirement
+the candidate only partly meets or does not meet yet), give ONE concrete action to
+close it: something to build, practice, or learn, in one or two sentences.
+
+- Describe courses by topic; never name a specific course, site, or link.
+- Never suggest adding wording to the resume: a gap is closed by real work.
+- Use the note on each item to aim the action at exactly what is missing."""
+
+# ---------------------------------------------------------------------------
+# Keyword-copy guard (see claims.py): the writers tend to copy posting words
+# ("Postgres", "healthcare") into claims about the candidate.
+# ---------------------------------------------------------------------------
+
+CHECK_CLAIMS = """You check one sentence written for a job applicant.
+
+Fill the fields in order:
+- about: what the part of the sentence that uses the TERMS talks about.
+- phrase: the exact words of the sentence that use the terms, copied.
+- result: "claim" only if the sentence says or implies the CANDIDATE has already done,
+  used, built, studied, or has experience with a term; otherwise "not a claim".
+
+Not a claim: describing the company, the team, or the job; naming the role being
+applied for; the candidate's goals, wishes, or plans to learn or work on something."""
+
+REWRITE_CLAIMS = f"""You fix sentences that claim experience the candidate doesn't have.
 
 {GROUNDING}
 
-Task: write a fit assessment in Markdown. Go through EVERY requirement and
-responsibility in the posting, one by one. Each one goes in exactly one of these
-sections, decided by these rules:
+For each numbered sentence, rewrite it so it no longer claims the candidate has the
+listed terms. Keep everything else the sentence says that the EVIDENCE supports, keep
+the same tone and format (keep a leading "- " if it has one), and change as little as
+possible. If nothing true is left, return an empty string."""
 
-## Strengths
-An evidence chunk directly states the same skill, tool, or activity. Quote the
-requirement, then quote the exact evidence words that prove it with their ID, like [E2].
-## Partial matches
-Related experience exists, but something the requirement names is missing from the
-evidence: a specific tool, method, metric, setting, or stage. Say exactly what is
-missing. Examples of partial: SQL but the named database is never mentioned; a model
-was built but the evidence never says it was shipped or deployed; one metric is
-reported but not the metrics the posting names.
-## Gaps
-Nothing in the evidence relates to the requirement.
-## How to close the gaps
-One concrete action for each partial match and each gap.
-
-Be strict. Words like "implies", "suggests", or "indicates familiarity" are not
-evidence: if you need them, it is a partial match or a gap. Different kinds of work
-are not the same skill: forecasting or regression is not classification, a dashboard
-is not model monitoring, and an A/B test is not precision, recall, or AUC.
-
-For the actions: describe courses by topic; do not name specific courses or give links.
-Suggest things to DO or LEARN. Never suggest wording to add to the resume unless the
-evidence already proves it: a gap is closed by real work, not by new phrasing.
-Do not give an overall percentage or score. No introduction and no closing remarks:
-start with "## Strengths" and end after the last action."""
 
 COVER_LETTER = f"""You write cover letters and application answers.
 
@@ -86,7 +123,8 @@ COVER_LETTER = f"""You write cover letters and application answers.
 Task: write, in Markdown:
 ## Cover letter
 Under 300 words. Start with "Dear Hiring Team," and end with two lines: "Sincerely,"
-then the CANDIDATE NAME. Connect two or three pieces of real evidence to the role's needs.
+then the CANDIDATE NAME. Connect two or three VERIFIED MATCHES (or, if none are listed,
+pieces of EVIDENCE) to the role's needs, in the candidate's own words.
 Do not include evidence IDs in the letter. Mention the candidate's goals only as
 goals, never as background or experience.
 ## Why this company?
@@ -117,12 +155,16 @@ Start the email and follow-up with "Hi," and sign all three messages with the
 CANDIDATE NAME."""
 
 
-def user_message(posting: str, goals: str, evidence: str, resume: str = "", name: str = "") -> str:
+def user_message(
+    posting: str, goals: str, evidence: str, resume: str = "", name: str = "", matches: str = ""
+) -> str:
     parts = [f"JOB POSTING:\n{posting.strip()}"]
     if name.strip():
         parts.append(f"CANDIDATE NAME: {name.strip()}")
     if goals.strip():
         parts.append(f"CANDIDATE GOALS:\n{goals.strip()}")
+    if matches.strip():
+        parts.append(f"VERIFIED MATCHES (requirement <- the candidate's own words):\n{matches.strip()}")
     parts.append(f"EVIDENCE (most relevant first):\n{evidence}")
     if resume:
         parts.append(f"RESUME:\n{resume.strip()}")

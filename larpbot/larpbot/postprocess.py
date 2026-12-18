@@ -173,6 +173,10 @@ def length_warnings(section: str, text: str) -> list[str]:
     if not spec:  # resume, critique: no length limits
         return []
     parts = split_parts(text, [name for name, _limit, _unit in spec])
+    unmarked = [name for name, _l, _u in spec[1:] if name not in parts]
+    if unmarked:
+        # Without the headings the parts run together, and any count would be wrong.
+        return [f"Couldn't find the {', '.join(unmarked)} part(s): check that every part is there."]
     found = []
     for name, limit, unit in spec:
         if limit is None or name not in parts:

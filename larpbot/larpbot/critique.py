@@ -1,0 +1,343 @@
+"""Strengths / partial matches / gaps, built from small checked steps.
+
+    posting ──bullets (code) or parse subagent (JSON)──> requirements
+    each requirement ──embed + search──> its own evidence (not the whole posting's)
+    requirement + its evidence ──judge subagent (JSON)──>
+        key terms, quote, what's missing, verdict
+    code checks the verdict:
+        * the quote must really be in the evidence, or it's a gap
+        * a key term the candidate never mentions can't be a strength
+        * "something is missing" can't be a strength
+    partials + gaps ──advice subagent (JSON)──> one action each
+    code writes the Markdown: each requirement lands in exactly one section
+
+The old single prompt asked a 4B model to do all of this at once. It listed
+requirements as both strengths and gaps and hedged its strengths ("not
+explicitly mentioned... implies"); see eval/compare-qwen3-4b-instruct-tightened.md.
+"""
+
+import re
+from dataclasses import dataclass, field
+
+from . import llm, prompts, terms
+from .chunking import Chunk
+from .retrieval import VectorIndex
+
+# Evidence chunks each requirement is judged against.
+PER_REQUIREMENT_K = 3
+
+VERDICTS = ("strength", "partial", "gap")
+
+_EXTRACT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "requirements": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"text": {"type": "string"}, "bonus": {"type": "boolean"}},
+                "required": ["text", "bonus"],
+            },
+        },
+    },
+    "required": ["requirements"],
+}
+
+_JUDGE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        # Ollama writes these in alphabetical order, which is the order to think in.
+        "asked_for": {"type": "array", "items": {"type": "string"}},
+        "best_evidence_id": {"type": "string"},
+        "copied_quote": {"type": "string"},
+        "missing": {"type": "string"},
+        "verdict": {"type": "string", "enum": list(VERDICTS)},
+    },
+    "required": ["asked_for", "best_evidence_id", "copied_quote", "missing", "verdict"],
+}
+
+_ADVICE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "actions": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                # Alphabetical: the item number comes before the action written for it.
+                "properties": {"item": {"type": "integer"}, "suggested_action": {"type": "string"}},
+                "required": ["item", "suggested_action"],
+            },
+        }
+    },
+    "required": ["actions"],
+}
+
+_HEDGES = re.compile(r"\b(impl(?:y|ies|ied)|suggests?|indicates?|likely|may have|not explicitly)\b", re.I)
+
+
+@dataclass
+class Requirement:
+    text: str
+    terms: list[str] = field(default_factory=list)
+    bonus: bool = False
+
+
+@dataclass
+class Judgment:
+    requirement: Requirement
+    verdict: str                 # "strength" | "partial" | "gap"
+    evidence_id: str = ""        # "E3", into the packet's numbered evidence list
+    quote: str = ""
+    missing: str = ""
+    action: str = ""             # how to close it (partials and gaps)
+    absent_terms: list[str] = field(default_factory=list)  # key words not in the candidate's files
+
+
+@dataclass
+class Critique:
+    judgments: list[Judgment]
+    markdown: str = ""
+
+    def by(self, verdict: str) -> list[Judgment]:
+        return [j for j in self.judgments if j.verdict == verdict]
+
+    @property
+    def posting_terms(self) -> list[str]:
+        """Every key term the judges found in the posting's requirements."""
+        return [t for j in self.judgments for t in j.requirement.terms]
+
+
+# --- Step 1: parse the posting ------------------------------------------------
+
+_BULLET = re.compile(r"^\s*(?:[-*•●▪‣]|\d+[.)])\s+")
+_BONUS = re.compile(r"\b(bonus|nice[- ]to[- ]have|preferred|a plus|optional)\b", re.I)
+# Fewer bulleted lines than this and the posting is probably prose: ask the parser.
+MIN_BULLETS = 3
+
+
+def bulleted_requirements(posting: str) -> list[Requirement]:
+    """Every bulleted line of the posting, read by code: exact and instant.
+
+    A bullet is a bonus if it says so ("Bonus: ...", "... is a plus") or sits
+    under a heading that does ("Nice to have").
+    """
+    found, under_bonus_heading = [], False
+    for line in posting.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if _BULLET.match(line):
+            text = _BULLET.sub("", line).strip()
+            found.append(Requirement(text, bonus=under_bonus_heading or bool(_BONUS.search(text))))
+        elif len(stripped) < 60:  # a short non-bullet line is a heading
+            under_bonus_heading = bool(_BONUS.search(stripped))
+    return found
+
+
+def _grounded_in(text: str, source_vocab: set[str], share: float = 0.6) -> bool:
+    """True if most of `text`'s content words come from the source."""
+    ws = terms.words(text)
+    return bool(ws) and sum(terms.has_word(source_vocab, w) for w in ws) / len(ws) >= share
+
+
+def extract_requirements(posting: str) -> list[Requirement]:
+    """Bulleted postings are read by code. Prose postings go to the parse
+    subagent, and anything it lists that the posting doesn't say is dropped."""
+    bulleted = bulleted_requirements(posting)
+    if len(bulleted) >= MIN_BULLETS:
+        return bulleted
+    posting_vocab = terms.vocabulary([posting])
+    try:
+        data = llm.chat_json(prompts.EXTRACT_REQUIREMENTS, f"JOB POSTING:\n{posting.strip()}",
+                             _EXTRACT_SCHEMA)
+    except llm.OutOfRoom:
+        return bulleted
+    requirements, seen = [], set()
+    for item in data.get("requirements", []):
+        text = " ".join(str(item.get("text", "")).split())
+        if text and text.lower() not in seen and _grounded_in(text, posting_vocab):
+            seen.add(text.lower())
+            requirements.append(Requirement(text, bonus=bool(item.get("bonus")) or bool(_BONUS.search(text))))
+    return requirements or bulleted
+
+
+# --- Step 2: judge each requirement ---------------------------------------------
+
+def _normalize(text: str) -> str:
+    return " ".join(re.sub(r"[^a-z0-9%+#]+", " ", text.lower()).split())
+
+
+def find_quote(quote: str, chunks: dict[str, Chunk], preferred: str = "") -> str:
+    """The evidence ID whose text really contains `quote`, or "" if none does.
+
+    Accepts a quote with "..." in it if every piece is there, so a model that
+    trims the middle of a bullet isn't punished.
+    """
+    pieces = [_normalize(p) for p in re.split(r"\.\.\.|…", quote)]
+    pieces = [p for p in pieces if p]
+    if not pieces or sum(len(p.split()) for p in pieces) < 2:
+        return ""
+    order = ([preferred] if preferred in chunks else []) + [k for k in chunks if k != preferred]
+    for eid in order:
+        haystack = _normalize(chunks[eid].text)
+        if all(p in haystack for p in pieces):
+            return eid
+    return ""
+
+
+def check_judgment(raw: dict, requirement: Requirement, chunks: dict[str, Chunk],
+                   candidate_vocab: set[str]) -> Judgment:
+    """Turn the judge's answer into a verdict code can stand behind."""
+    verdict = raw.get("verdict") if raw.get("verdict") in VERDICTS else "gap"
+    quote = " ".join(str(raw.get("copied_quote", "")).split()).strip(" \"'")
+    missing = " ".join(str(raw.get("missing", "")).split())
+    if missing.lower().strip(".") in {"", "none", "nothing", "n/a", "na"}:
+        missing = ""
+
+    # The judge names the requirement's key terms first. Keep the short ones the
+    # requirement really says: a "term" that's the whole requirement is useless.
+    # Capitalized names in the requirement ("Postgres", "AUC") always count.
+    req_vocab = terms.vocabulary([requirement.text])
+    requirement.terms = []
+    for t in [*raw.get("asked_for", []), *capitalized_names(requirement.text)]:
+        t = str(t).strip()
+        if len(t.split()) <= 4 and terms.words(t) and _grounded_in(t, req_vocab, 1.0) \
+                and t.lower() not in {x.lower() for x in requirement.terms}:
+            requirement.terms.append(t)
+
+    eid = find_quote(quote, chunks, str(raw.get("best_evidence_id", "")).strip("[] ").upper())
+    if verdict != "gap" and not eid:
+        # The model pointed at words that aren't in the evidence.
+        return Judgment(requirement, "gap")
+    if verdict == "gap":
+        return Judgment(requirement, "gap")
+
+    # Key terms of the requirement that appear nowhere in the candidate's files.
+    # One entry per missing word: "Postgres" and "Postgres warehouse" -> "Postgres".
+    absent, seen = [], {}
+    for t in sorted(requirement.terms, key=len):
+        lacking = frozenset(terms.missing_words(t, candidate_vocab))
+        if lacking and not any(lacking >= s for s in seen):
+            seen[lacking] = t
+            absent.append(t)
+    absent.sort(key=requirement.terms.index)
+    # "X or a similar Y" / "Docker, cloud, or Z": any one of them is enough.
+    alternatives = re.search(r"\bor\b", requirement.text, re.I) and len(absent) < len(requirement.terms)
+    if alternatives:
+        absent = []
+    if verdict == "strength" and (absent or missing or _HEDGES.search(quote)):
+        verdict = "partial"
+    return Judgment(requirement, verdict, eid, quote, missing, absent_terms=absent)
+
+
+def capitalized_names(text: str) -> list[str]:
+    """Capitalized words after the first: tool and product names like "Postgres"."""
+    found = []
+    for word in text.split()[1:]:
+        word = word.strip(".,;:!?()\"'")
+        if word[:1].isupper() and terms.words(word) and word not in found:
+            found.append(word)
+    return found
+
+
+def _judge_message(requirement: Requirement, ids: list[str], chunks: dict[str, Chunk]) -> str:
+    evidence = "\n\n".join(f"[{eid}] ({chunks[eid].section or 'General'})\n{chunks[eid].text}" for eid in ids)
+    return f"REQUIREMENT:\n{requirement.text}\n\nEVIDENCE:\n{evidence}"
+
+
+# --- Step 3: actions -------------------------------------------------------------
+
+def add_actions(judgments: list[Judgment], attempts: int = 2) -> None:
+    """Advice subagent. Asks again for any item it skipped."""
+    for _ in range(attempts):
+        todo = [j for j in judgments if j.verdict != "strength" and not j.action]
+        if not todo:
+            return
+        _advise(todo)
+
+
+def _advise(todo: list[Judgment]) -> None:
+    lines = []
+    for n, j in enumerate(todo, start=1):
+        note = _gap_note(j) if j.verdict == "partial" else "No related experience yet."
+        lines.append(f"{n}. {j.requirement.text}\n   Note: {note}")
+    try:
+        data = llm.chat_json(prompts.ADVISE, "ITEMS:\n" + "\n".join(lines), _ADVICE_SCHEMA)
+    except llm.OutOfRoom:
+        return
+    for entry in data.get("actions", []):
+        n = entry.get("item")
+        if isinstance(n, int) and 1 <= n <= len(todo) and not todo[n - 1].action:
+            todo[n - 1].action = " ".join(str(entry.get("suggested_action", "")).split())
+
+
+# --- Step 4: write it up ------------------------------------------------------------
+
+def _label(j: Judgment) -> str:
+    return f"**{j.requirement.text}**" + (" _(bonus)_" if j.requirement.bonus else "")
+
+
+def _gap_note(j: Judgment) -> str:
+    """What a partial match lacks: the judge's words, then code's term check."""
+    parts = [j.missing.rstrip(".") + "."] if j.missing else []
+    unsaid = [t for t in j.absent_terms if t.lower() not in j.missing.lower()]
+    if unsaid:
+        parts.append("Never mentioned in your files: " + ", ".join(unsaid) + ".")
+    return " ".join(parts) or "Part of the requirement."
+
+
+def to_markdown(judgments: list[Judgment]) -> str:
+    out = ["## Strengths"]
+    out += [f"- {_label(j)}: \"{j.quote}\" [{j.evidence_id}]" for j in judgments if j.verdict == "strength"] \
+        or ["- None found yet."]
+    out += ["", "## Partial matches"]
+    out += [f"- {_label(j)}: you have \"{j.quote}\" [{j.evidence_id}]. Missing: {_gap_note(j)}"
+            for j in judgments if j.verdict == "partial"] or ["- None."]
+    out += ["", "## Gaps"]
+    out += [f"- {_label(j)}: nothing in your experience relates to this yet."
+            for j in judgments if j.verdict == "gap"] or ["- None."]
+    todo = [j for j in judgments if j.verdict != "strength"]
+    if todo:
+        out += ["", "## How to close the gaps"]
+        out += [f"- **{j.requirement.text}:** {j.action or 'No suggestion generated; try Build again.'}" for j in todo]
+    return "\n".join(out)
+
+
+# --- The whole thing ------------------------------------------------------------------
+
+def run(posting: str, index: VectorIndex, evidence: list[tuple[Chunk, float]], candidate_texts: list[str]):
+    """Generator: yields progress messages, returns a Critique.
+
+    `evidence` is the packet's numbered evidence list. Chunks a requirement
+    retrieves that aren't in it yet are appended, so every [E#] in the critique
+    points at a row of the "Evidence used" tab.
+    """
+    yield "Reading the job posting's requirements..."
+    requirements = extract_requirements(posting)
+    if not requirements:
+        return Critique([], "Couldn't find any requirements in the posting.")
+
+    candidate_vocab = terms.vocabulary(candidate_texts)
+    queries = llm.embed([r.text for r in requirements], kind="query")
+
+    judgments = []
+    for i, (requirement, query) in enumerate(zip(requirements, queries), start=1):
+        yield f"Checking requirement {i} of {len(requirements)}..."
+        ids = []
+        for chunk, score in index.search(query, PER_REQUIREMENT_K):
+            pos = next((n for n, (c, _s) in enumerate(evidence) if c is chunk), None)
+            if pos is None:
+                evidence.append((chunk, score))
+                pos = len(evidence) - 1
+            ids.append(f"E{pos + 1}")
+        chunks = {f"E{n}": c for n, (c, _s) in enumerate(evidence, start=1)}
+        try:
+            raw = llm.chat_json(prompts.JUDGE_REQUIREMENT, _judge_message(requirement, ids, chunks),
+                                _JUDGE_SCHEMA)
+        except llm.OutOfRoom:
+            raw = {"verdict": "gap"}
+        judgments.append(check_judgment(raw, requirement, {k: chunks[k] for k in ids}, candidate_vocab))
+
+    yield "Suggesting how to close the gaps..."
+    add_actions(judgments)
+    return Critique(judgments, to_markdown(judgments))

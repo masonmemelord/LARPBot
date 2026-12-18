@@ -10,7 +10,7 @@ import gradio as gr
 
 from larpbot import llm
 from larpbot.ingest import SUPPORTED, read_file
-from larpbot.packet import SECTIONS, build_index, build_section, retrieve_evidence
+from larpbot.packet import SECTIONS, build_packet
 from larpbot.postprocess import format_warnings
 
 
@@ -54,29 +54,23 @@ def run(resume_file, extra_files, name, goals, posting):
 
     resume = read_and_discard(resume_file)
     extras = [read_and_discard(f) for f in (extra_files or [])]
-
-    status = "Indexing your experience..."
-    yield snapshot()
-    index = build_index([resume, *extras])
-
-    status = "Finding the most relevant evidence..."
-    yield snapshot()
-    evidence = retrieve_evidence(index, posting)
-    evidence_md = evidence_table(evidence)
+    if not resume.strip():
+        status = "Couldn't read any text from that resume. Try a .docx or .txt version."
+        yield snapshot()
+        return
 
     flagged = 0
-    for section, (title, _prompt, _needs_resume) in SECTIONS.items():
-        status = f"Writing: {title}..."
+    for event in build_packet(resume, extras, posting, goals or "", name or ""):
+        kind = event[0]
+        if kind == "status":
+            status = event[1]
+        elif kind == "evidence":
+            evidence_md = evidence_table(event[1])
+        elif kind == "section":
+            _kind, section, text, found = event
+            outputs[section] = text + format_warnings(found)
+            flagged += len(found)
         yield snapshot()
-        try:
-            text, found = build_section(
-                section, posting, goals, evidence, resume, extras, name or ""
-            )
-        except llm.OutOfRoom as err:
-            outputs[section] = f"⚠️ {err}"
-            continue
-        outputs[section] = text + format_warnings(found)
-        flagged += len(found)
 
     status = "Done. Review everything before you send it."
     if flagged:

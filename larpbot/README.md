@@ -23,11 +23,25 @@ outreach drafts. Everything runs on your own computer.
 ```
 resume + extra docs -> chunk -> embed -> in-memory vector index
 job posting -> embed -> nearest chunks = "evidence"
-evidence + posting + goals -> local LLM -> application packet
+
+critique:  posting requirements -> per requirement: its own evidence -> judge (JSON)
+           -> code checks quotes and key terms -> Strengths / Partial matches / Gaps
+writers:   posting (minus unmet lines) + verified matches + evidence -> local LLM
+           -> resume / cover letter / outreach
+guard:     posting words the candidate never used, claimed as experience -> rewritten or flagged
 ```
 
 The "Evidence used" tab shows exactly which parts of your experience the
-model was given, with similarity scores.
+model was given, with similarity scores. Anything you should double-check
+(numbers, links, rewritten claims) is listed at the bottom of each tab.
+
+## Tests
+
+```
+uv run pytest                                      # fast, no Ollama needed
+LARPBOT_E2E=1 uv run pytest tests/test_e2e.py -s   # the real app + models, a few minutes
+uv run python eval/run_sample.py                   # print a full packet for the sample resume
+```
 
 ## Privacy
 

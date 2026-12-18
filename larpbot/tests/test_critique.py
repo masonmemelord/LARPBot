@@ -1,0 +1,118 @@
+"""Critique checks that don't need Ollama: the code that overrules the judge."""
+
+from larpbot import critique, terms
+from larpbot.chunking import Chunk
+from larpbot.critique import Judgment, Requirement, check_judgment, find_quote, to_markdown
+
+CHUNKS = {
+    "E1": Chunk("Data Analyst, Northwind Logistics (2023 - Present)\n"
+                "- Automated weekly reporting with SQL and Airflow, saving the ops team about 6 hours a week.",
+                "experience"),
+    "E2": Chunk("Resume Sentiment Classifier\n"
+                "- Logistic regression written from scratch in numpy, 80% test accuracy on labeled reviews.",
+                "projects"),
+}
+VOCAB = terms.vocabulary([c.text for c in CHUNKS.values()])
+
+
+def judge(raw, text="Build data pipelines", req_terms=()):
+    return check_judgment({"asked_for": list(req_terms), **raw}, Requirement(text), CHUNKS, VOCAB)
+
+
+def test_quote_must_really_be_in_the_evidence():
+    assert find_quote("Automated weekly reporting with SQL", CHUNKS) == "E1"
+    assert find_quote("automated   weekly REPORTING, with sql", CHUNKS) == "E1"  # spacing/case/punct
+    assert find_quote("Logistic regression ... 80% test accuracy", CHUNKS) == "E2"  # trimmed middle
+    assert find_quote("Built ETL pipelines in Postgres", CHUNKS) == ""
+    assert find_quote("SQL", CHUNKS) == ""  # one word proves nothing
+
+
+def test_made_up_quote_becomes_a_gap():
+    j = judge({"best_evidence_id": "E1", "copied_quote": "Built pipelines into a Postgres warehouse",
+               "missing": "", "verdict": "strength"})
+    assert j.verdict == "gap"
+
+
+def test_wrong_evidence_id_is_corrected():
+    j = judge({"best_evidence_id": "E2", "copied_quote": "Automated weekly reporting with SQL and Airflow",
+               "missing": "", "verdict": "strength"})
+    assert j.verdict == "strength" and j.evidence_id == "E1"
+
+
+def test_key_term_absent_from_candidate_files_cannot_be_a_strength():
+    j = judge({"best_evidence_id": "E1", "copied_quote": "Automated weekly reporting with SQL and Airflow",
+               "missing": "", "verdict": "strength"},
+              "Build data pipelines that feed our models from a Postgres warehouse",
+              ["SQL", "Postgres"])
+    assert j.verdict == "partial"
+    assert j.absent_terms == ["Postgres"]
+    assert "Never mentioned in your files: Postgres." in to_markdown([j])
+
+
+def test_strength_with_something_missing_is_partial():
+    j = judge({"best_evidence_id": "E2", "copied_quote": "Logistic regression written from scratch in numpy",
+               "missing": "never deployed", "verdict": "strength"})
+    assert j.verdict == "partial" and j.missing == "never deployed"
+
+
+def test_none_means_nothing_missing():
+    j = judge({"best_evidence_id": "E1", "copied_quote": "Automated weekly reporting with SQL",
+               "missing": "None.", "verdict": "strength"}, "Python and SQL", ["SQL"])
+    assert j.verdict == "strength" and j.missing == ""
+
+
+def test_every_requirement_lands_in_exactly_one_section():
+    reqs = [Requirement(f"Requirement {i}") for i in range(3)]
+    md = to_markdown([
+        Judgment(reqs[0], "strength", "E1", "Automated weekly reporting"),
+        Judgment(reqs[1], "partial", "E2", "Logistic regression", "no AUC", "Learn AUC.", ["AUC"]),
+        Judgment(reqs[2], "gap", action="Build a Docker project."),
+    ])
+    sections = md.split("## ")[1:]
+    assert [s.splitlines()[0] for s in sections] == [
+        "Strengths", "Partial matches", "Gaps", "How to close the gaps"]
+    for i, req in enumerate(reqs):
+        assert sum(f"**{req.text}**" in s for s in sections[:3]) == 1, req.text
+    assert "[E1]" in sections[0] and "AUC" in sections[1]
+
+
+def test_bulleted_postings_are_read_by_code():
+    posting = ("What you'll do\n- Train models in Python\n- Ship them\n"
+               "Nice to have\n- Docker\n\nRequirements\n- SQL\n- Bonus: Kubernetes")
+    reqs = critique.extract_requirements(posting)
+    assert [(r.text, r.bonus) for r in reqs] == [
+        ("Train models in Python", False), ("Ship them", False), ("Docker", True),
+        ("SQL", False), ("Bonus: Kubernetes", True)]
+
+
+def test_prose_posting_goes_to_the_parser_and_is_checked(monkeypatch):
+    posting = "We need someone with 1-3 years with Python and SQL who has used Docker."
+    monkeypatch.setattr(critique.llm, "chat_json", lambda *a, **k: {"requirements": [
+        {"text": "1-3 years with Python and SQL", "bonus": False},
+        {"text": "Leadership of a team of fifty engineers", "bonus": False},  # never said
+    ]})
+    assert [r.text for r in critique.extract_requirements(posting)] == ["1-3 years with Python and SQL"]
+
+
+def test_judge_terms_must_be_short_and_from_the_requirement():
+    req = Requirement("Hands-on experience with Postgres and SQL")
+    check_judgment({"asked_for": ["Postgres", "SQL", "Hands-on experience with Postgres and SQL", "Snowflake"],
+                    "best_evidence_id": "", "copied_quote": "", "missing": "", "verdict": "gap"}, req, CHUNKS, VOCAB)
+    assert req.terms == ["Postgres", "SQL"]
+
+
+def test_alternatives_need_only_one_match():
+    j = check_judgment({"asked_for": ["SQL", "Postgres"], "best_evidence_id": "E1",
+                        "copied_quote": "Automated weekly reporting with SQL and Airflow", "missing": "",
+                        "verdict": "strength"},
+                       Requirement("SQL or Postgres"), CHUNKS, VOCAB)
+    assert j.verdict == "strength"
+
+
+def test_never_mentioned_lists_each_missing_word_once():
+    j = judge({"best_evidence_id": "E1", "copied_quote": "Automated weekly reporting with SQL and Airflow",
+               "missing": "monitoring", "verdict": "partial"},
+              "Feed models from a Postgres warehouse with monitoring",
+              ["Postgres warehouse", "Postgres", "monitoring"])
+    assert j.absent_terms == ["Postgres", "monitoring"]
+    assert "Missing: monitoring. Never mentioned in your files: Postgres." in to_markdown([j])

@@ -5,6 +5,8 @@ Two jobs:
   * embed() - turn texts into vectors for retrieval
 """
 
+import json
+
 import numpy as np
 import ollama
 
@@ -40,6 +42,36 @@ def chat(system: str, user: str, temperature: float = 0.3, attempts: int = 2) ->
 
 class OutOfRoom(RuntimeError):
     """The model used its whole token budget before writing an answer."""
+
+
+def chat_json(system: str, user: str, schema: dict, attempts: int = 2) -> dict:
+    """Ask the local LLM for JSON that matches `schema` (a JSON Schema).
+
+    Ollama constrains decoding to the schema, so the reply always parses as long
+    as it finished. Used by the small "subagent" calls (parse the posting, judge
+    one requirement, check one sentence), where free text would need fragile
+    parsing. Ollama generates properties in ALPHABETICAL order, not schema
+    order, so name them so the fields the model should think through (quote,
+    what's missing) sort before the decision (verdict).
+    """
+    for _ in range(attempts):
+        response = ollama.chat(
+            model=CHAT_MODEL,
+            messages=[
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            format=schema,
+            options={"temperature": 0, "num_ctx": NUM_CTX, "num_predict": 1500},
+            think=False,
+        )
+        if getattr(response, "done_reason", None) == "length":
+            continue
+        try:
+            return json.loads(response.message.content)
+        except json.JSONDecodeError:
+            continue
+    raise OutOfRoom("The model couldn't finish a step. Click Build again.")
 
 
 def embed(texts: list[str], kind: str) -> np.ndarray:
