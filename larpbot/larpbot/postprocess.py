@@ -75,8 +75,25 @@ def strip_wrapper(text: str, starts_with_heading: bool = False) -> str:
 _SELF_COUNT = re.compile(r"\s*\(\s*~?\d+\s*(?:words?|characters?|chars?)\s*\)", re.IGNORECASE)
 
 
+# Prompt inputs the model sometimes copies out as a section of its own.
+_LEAKED_SECTION = re.compile(r"^#{1,6}\s*\**\s*(verified matches|evidence|job posting|candidate goals)\b", re.I)
+
+
+def drop_leaked_sections(text: str) -> str:
+    """Remove a "## Verified Matches" (etc.) section, up to the next heading."""
+    out, skipping = [], False
+    for line in text.splitlines():
+        if _HEADING.match(line):
+            skipping = bool(_LEAKED_SECTION.match(line))
+        if not skipping:
+            out.append(line)
+    return "\n".join(out).strip()
+
+
 def clean(section: str, text: str, name: str = "") -> str:
     text = strip_wrapper(text, starts_with_heading=section == "resume")
+    if section != "critique":
+        text = drop_leaked_sections(text)
     text = _SELF_COUNT.sub("", text)
     if section not in KEEPS_EVIDENCE_IDS:
         text = strip_evidence_ids(text)

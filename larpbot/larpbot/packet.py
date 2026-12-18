@@ -126,6 +126,10 @@ def build_section(
     sources = [resume, *extras, posting, goals, candidate]
     titles = postprocess.entry_titles(resume, MAX_CHUNK_CHARS) if name == "resume" else []
     found = notes + postprocess.warnings(text, sources, titles) + postprocess.length_warnings(name, text)
+    if name != "resume":  # the resume has its own entry checks and copies the original
+        title = next((line.strip() for line in posting.splitlines() if line.strip()), "")
+        known = [*candidate_texts, posting, goals, candidate, SECTIONS[name][1]]
+        found += claims.invented_detail_warnings(text, known, title)
     return text, found
 
 

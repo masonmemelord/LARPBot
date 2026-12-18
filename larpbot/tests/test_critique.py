@@ -116,3 +116,27 @@ def test_never_mentioned_lists_each_missing_word_once():
               ["Postgres warehouse", "Postgres", "monitoring"])
     assert j.absent_terms == ["Postgres", "monitoring"]
     assert "Missing: monitoring. Never mentioned in your files: Postgres." in to_markdown([j])
+
+
+def test_rescue_finds_skills_shown_in_other_words(monkeypatch):
+    chunks = {"E1": Chunk("Python, SQL, A/B testing, statistics", "Skills")}
+    req = critique.Requirement("Comfort with experiment design and AUC", terms=["experiment design", "AUC"])
+    j = critique.Judgment(req, "gap")
+
+    def fake(system, user, schema, **_):
+        if "SKILL: experiment design" in user:
+            return {"copied_line": "A/B testing, statistics", "shows_it": "yes"}
+        return {"copied_line": "Python", "shows_it": "yes"}  # one word: not a real quote
+    monkeypatch.setattr(critique.llm, "chat_json", fake)
+    critique.rescue(j, ["E1"], chunks)
+    assert j.verdict == "partial" and j.quote == "A/B testing, statistics" and j.missing == "AUC"
+
+
+def test_rescue_ignores_made_up_quotes(monkeypatch):
+    chunks = {"E1": Chunk("Python, SQL", "Skills")}
+    req = critique.Requirement("Docker", terms=["Docker"])
+    j = critique.Judgment(req, "gap")
+    monkeypatch.setattr(critique.llm, "chat_json",
+                        lambda *a, **k: {"copied_line": "deployed containers to AWS", "shows_it": "yes"})
+    critique.rescue(j, ["E1"], chunks)
+    assert j.verdict == "gap"

@@ -104,3 +104,14 @@ def test_length_check_needs_part_headings():
     no_headings = "## LinkedIn connection note\n" + "Hi there. " * 20 + "\n\nHi, an email.\n\nHi, a follow-up."
     assert length_warnings("outreach", no_headings) == [
         "Couldn't find the email, follow-up part(s): check that every part is there."]
+
+
+def test_invented_context_is_flagged_but_company_talk_is_not():
+    resume = "- Built a demand forecasting model in Python that cut overstock by 12%."
+    text = ("I built a demand forecasting model in Python. "
+            "The model was trained on historical shipment data. It reduced overstock. "
+            "I'm drawn to your practical, real-time scheduling models.")
+    found = claims.invented_details(text, [resume], "ML Engineer - Lakeside Health")
+    assert [s for s, _ in found] == ["The model was trained on historical shipment data."]
+    assert claims.invented_detail_warnings("Lakeside Health builds practical real-time models.",
+                                           [resume], "ML Engineer - Lakeside Health") == []

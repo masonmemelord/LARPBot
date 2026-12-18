@@ -52,6 +52,8 @@ def _fake_chat_json(system, user, schema, **_):
         if "hands-on Postgres experience" in user:
             return {"about": "candidate's past or skills", "phrase": "hands-on Postgres experience", "result": "claim"}
         return {"about": "company or job", "phrase": "", "result": "not a claim"}
+    if "shows_it" in props:
+        return {"copied_line": "", "shows_it": "no"}
     if "rewrites" in props:
         return {"rewrites": [{"n": 1, "text": "I automated weekly reporting with SQL and Airflow."}]}
     raise AssertionError(f"unexpected schema {props}")

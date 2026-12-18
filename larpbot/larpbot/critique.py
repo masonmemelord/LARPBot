@@ -25,6 +25,8 @@ from .retrieval import VectorIndex
 
 # Evidence chunks each requirement is judged against.
 PER_REQUIREMENT_K = 3
+# Extra chunks retrieved for each term when looking for it in other words.
+TERM_K = 2
 
 VERDICTS = ("strength", "partial", "gap")
 
@@ -72,6 +74,16 @@ _ADVICE_SCHEMA = {
     "required": ["actions"],
 }
 
+# Alphabetical: copy the line first, then decide.
+_REWORDED_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "copied_line": {"type": "string"},
+        "shows_it": {"type": "string", "enum": ["yes", "no"]},
+    },
+    "required": ["copied_line", "shows_it"],
+}
+
 _HEDGES = re.compile(r"\b(impl(?:y|ies|ied)|suggests?|indicates?|likely|may have|not explicitly)\b", re.I)
 
 
@@ -91,6 +103,8 @@ class Judgment:
     missing: str = ""
     action: str = ""             # how to close it (partials and gaps)
     absent_terms: list[str] = field(default_factory=list)  # key words not in the candidate's files
+    # (term, quote, evidence ID): absent words the candidate shows in other words.
+    reworded: list[tuple[str, str, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -245,7 +259,64 @@ def _judge_message(requirement: Requirement, ids: list[str], chunks: dict[str, C
     return f"REQUIREMENT:\n{requirement.text}\n\nEVIDENCE:\n{evidence}"
 
 
-# --- Step 3: actions -------------------------------------------------------------
+# --- Step 3: skills shown in other words ------------------------------------------
+# The term check is word-level, and so is a 4B judge, mostly: "A/B testing" never
+# matches "experiment design", "Airflow" never matches "data pipelines". A narrow
+# subagent looks for each such term in other words; code checks its quote is real.
+
+def find_reworded(term: str, requirement: Requirement, ids: list[str],
+                  chunks: dict[str, Chunk]) -> tuple[str, str]:
+    """(evidence ID, quote) of a line that shows `term` in other words, or ("", "")."""
+    evidence = "\n\n".join(f"[{eid}] ({chunks[eid].section or 'General'})\n{chunks[eid].text}" for eid in ids)
+    message = f"SKILL: {term}\n(from the job requirement: {requirement.text})\n\nEVIDENCE:\n{evidence}"
+    try:
+        data = llm.chat_json(prompts.REWORDED, message, _REWORDED_SCHEMA)
+    except llm.OutOfRoom:
+        return "", ""
+    if data.get("shows_it") != "yes":
+        return "", ""
+    quote = " ".join(str(data.get("copied_line", "")).split()).strip(" \"'")
+    eid = find_quote(quote, {k: chunks[k] for k in ids})
+    return (eid, quote) if eid else ("", "")
+
+
+def rescue_terms(j: Judgment) -> list[str]:
+    """The terms of a judgment worth looking for in other words."""
+    if j.verdict == "partial":
+        return list(j.absent_terms)
+    if j.verdict == "gap":
+        return list(j.requirement.terms) or [j.requirement.text]
+    return []
+
+
+def rescue(j: Judgment, ids: list[str], chunks: dict[str, Chunk],
+           term_ids: dict[str, list[str]] | None = None) -> None:
+    """Move terms the candidate shows in other words out of "never mentioned",
+    and turn a gap with any such evidence into a partial match.
+
+    `term_ids` adds evidence retrieved for each term on its own: the chunks
+    found for the whole requirement often miss a skills line.
+    """
+    todo = rescue_terms(j)
+    if not todo:
+        return
+    unshown = []
+    for term in todo:
+        seen = ids + [i for i in (term_ids or {}).get(term, []) if i not in ids]
+        eid, quote = find_reworded(term, j.requirement, seen, chunks)
+        if eid:
+            j.reworded.append((term, quote, eid))
+        else:
+            unshown.append(term)
+    if j.verdict == "partial":
+        j.absent_terms = unshown
+    elif j.reworded:
+        _term, j.quote, j.evidence_id = j.reworded.pop(0)
+        j.verdict = "partial"
+        j.missing = ", ".join(unshown)
+
+
+# --- Step 4: actions -------------------------------------------------------------
 
 def add_actions(judgments: list[Judgment], attempts: int = 2) -> None:
     """Advice subagent. Asks again for any item it skipped."""
@@ -271,7 +342,7 @@ def _advise(todo: list[Judgment]) -> None:
             todo[n - 1].action = " ".join(str(entry.get("suggested_action", "")).split())
 
 
-# --- Step 4: write it up ------------------------------------------------------------
+# --- Step 5: write it up ------------------------------------------------------------
 
 def _label(j: Judgment) -> str:
     return f"**{j.requirement.text}**" + (" _(bonus)_" if j.requirement.bonus else "")
@@ -283,6 +354,9 @@ def _gap_note(j: Judgment) -> str:
     unsaid = [t for t in j.absent_terms if t.lower() not in j.missing.lower()]
     if unsaid:
         parts.append("Never mentioned in your files: " + ", ".join(unsaid) + ".")
+    if j.reworded:
+        parts.append("Shown in other words (consider using the posting's wording): " + "; ".join(
+            f"{t} \u2190 \"{q}\" [{eid}]" for t, q, eid in j.reworded) + ".")
     return " ".join(parts) or "Part of the requirement."
 
 
@@ -320,16 +394,21 @@ def run(posting: str, index: VectorIndex, evidence: list[tuple[Chunk, float]], c
     candidate_vocab = terms.vocabulary(candidate_texts)
     queries = llm.embed([r.text for r in requirements], kind="query")
 
-    judgments = []
-    for i, (requirement, query) in enumerate(zip(requirements, queries), start=1):
-        yield f"Checking requirement {i} of {len(requirements)}..."
+    def ids_for(results) -> list[str]:
         ids = []
-        for chunk, score in index.search(query, PER_REQUIREMENT_K):
+        for chunk, score in results:
             pos = next((n for n, (c, _s) in enumerate(evidence) if c is chunk), None)
             if pos is None:
                 evidence.append((chunk, score))
                 pos = len(evidence) - 1
             ids.append(f"E{pos + 1}")
+        return ids
+
+    judgments, judged_ids = [], []
+    for i, (requirement, query) in enumerate(zip(requirements, queries), start=1):
+        yield f"Checking requirement {i} of {len(requirements)}..."
+        ids = ids_for(index.search(query, PER_REQUIREMENT_K))
+        judged_ids.append(ids)
         chunks = {f"E{n}": c for n, (c, _s) in enumerate(evidence, start=1)}
         try:
             raw = llm.chat_json(prompts.JUDGE_REQUIREMENT, _judge_message(requirement, ids, chunks),
@@ -337,6 +416,15 @@ def run(posting: str, index: VectorIndex, evidence: list[tuple[Chunk, float]], c
         except llm.OutOfRoom:
             raw = {"verdict": "gap"}
         judgments.append(check_judgment(raw, requirement, {k: chunks[k] for k in ids}, candidate_vocab))
+
+    yield "Looking for skills you describe in other words..."
+    todo = sorted({t for j in judgments for t in rescue_terms(j)})
+    term_ids = {}
+    if todo:
+        for term, vector in zip(todo, llm.embed(todo, kind="query")):
+            term_ids[term] = ids_for(index.search(vector, TERM_K))
+    for j, ids in zip(judgments, judged_ids):
+        rescue(j, ids, {f"E{n}": c for n, (c, _s) in enumerate(evidence, start=1)}, term_ids)
 
     yield "Suggesting how to close the gaps..."
     add_actions(judgments)

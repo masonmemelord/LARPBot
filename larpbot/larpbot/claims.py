@@ -69,6 +69,51 @@ def guard_words(posting: str, candidate_texts: list[str], posting_terms: list[st
     return found
 
 
+# Everyday letter words that say nothing about what the candidate did.
+FILLER = set("""
+excited excite eager apply applying spent past especially drawn because interest interested
+improve improving uses involves involve support supports reduce reduced align aligns aligned
+enter entering hope love connect hear thank thanks really truly directly ideally hello
+""".split())
+
+# A sentence needs this many unknown words to be flagged: one is usually
+# rewording ("reduced" for "cut"); invented context brings several.
+MIN_INVENTED = 2
+
+# Sentences about the company or the candidate's wishes may use new words freely.
+_NOT_ABOUT_PAST = re.compile(r"\b(you|your|goal|goals|want|hope|eager|excited|love|aspire|"
+                             r"interested|ideally|drawn|looking forward|would like)\b", re.I)
+
+
+def invented_details(text: str, known_texts: list[str], applied_for: str = "") -> list[tuple[str, list[str]]]:
+    """(sentence, new words) for sentences that add details found in nothing the user gave us.
+
+    The posting-keyword guard can't see invented context ("trained on historical
+    shipment data"): those words aren't in the posting either. A 4B claim checker
+    couldn't tell whose model "This model" was, so code decides: a sentence with
+    several unknown words that isn't about the company or the candidate's goals
+    gets a warning. Pass every input the section saw, its system prompt included.
+    """
+    known = terms.vocabulary(known_texts)
+    company = set(terms.words(applied_for))
+    found = []
+    for sentence in sentences(text):
+        if _NOT_ABOUT_PAST.search(sentence) or company & set(terms.words(sentence)):
+            continue
+        new = []
+        for w in terms.words(sentence):
+            if len(w) > 3 and w not in FILLER and not terms.has_word(known, w) and w not in new:
+                new.append(w)
+        if len(new) >= MIN_INVENTED:
+            found.append((sentence, new))
+    return found
+
+
+def invented_detail_warnings(text: str, known_texts: list[str], applied_for: str = "") -> list[str]:
+    return [f"\"{s}\" adds details that aren't in your files (**{', '.join(new)}**). Make sure it's true."
+            for s, new in invented_details(text, known_texts, applied_for)]
+
+
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z\"(*])")
 
 

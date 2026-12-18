@@ -82,6 +82,19 @@ Fill the fields in order:
 Different kinds of work are not the same skill. If you would need words like
 "implies" or "suggests" to connect the quote to the requirement, it is not a strength."""
 
+REWORDED = """You check whether a candidate's evidence shows ONE skill or activity, maybe in other words.
+
+Fill the fields in order:
+- copied_line: the exact words, copied from the EVIDENCE, that show the candidate doing or
+  using SKILL, even if the evidence names it differently (for example "ran split tests"
+  shows "experiment design"; "set up nightly ETL jobs" shows "data pipelines"; "briefed
+  executives on the findings" shows "explain results"). Copy, never paraphrase. "" if none.
+- shows_it: "yes" only if those words show the same kind of work as SKILL, else "no".
+
+Different tools or kinds of work are not the same skill: Python does not show Docker, and
+a dashboard does not show monitoring models in production. A field, industry, or setting
+(healthcare, clinic, retail, production) is shown only by that same field or setting."""
+
 ADVISE = """You are a practical career coach. For each numbered item (a job requirement
 the candidate only partly meets or does not meet yet), give ONE concrete action to
 close it: something to build, practice, or learn, in one or two sentences.
