@@ -181,22 +181,52 @@ def _normalize(text: str) -> str:
     return " ".join(re.sub(r"[^a-z0-9%+#]+", " ", text.lower()).split())
 
 
-def find_quote(quote: str, chunks: dict[str, Chunk], preferred: str = "") -> str:
+def find_quote(quote: str, chunks: dict[str, Chunk], preferred: str = "", asked: str = "") -> str:
     """The evidence ID whose text really contains `quote`, or "" if none does.
 
     Accepts a quote with "..." in it if every piece is there, so a model that
-    trims the middle of a bullet isn't punished.
+    trims the middle of a bullet isn't punished. One word is too little to prove
+    anything, unless `asked` (the requirement) names it: "Git" for "Experience with Git".
     """
     pieces = [_normalize(p) for p in re.split(r"\.\.\.|…", quote)]
     pieces = [p for p in pieces if p]
-    if not pieces or sum(len(p.split()) for p in pieces) < 2:
+    if not pieces:
+        return ""
+    if sum(len(p.split()) for p in pieces) < 2 and not (
+            terms.words(quote) and not terms.missing_words(quote, terms.vocabulary([asked]))):
         return ""
     order = ([preferred] if preferred in chunks else []) + [k for k in chunks if k != preferred]
     for eid in order:
-        haystack = _normalize(chunks[eid].text)
-        if all(p in haystack for p in pieces):
+        haystack = f" {_normalize(chunks[eid].text)} "
+        if all(f" {p} " in haystack for p in pieces):  # whole words: "git" isn't in "github"
             return eid
     return ""
+
+
+_LIST_START = re.compile(r".*\b(?:in|of|with|as|like|using|either|experience|know|knowledge)\s+", re.I)
+_LIST_END = re.compile(r"\s+(?:and|with|for|in|to|on|at|is|are)\s+.*", re.I)
+
+
+def alternatives(text: str) -> list[str]:
+    """The choices in "one or more of C++, Python, or JavaScript"; [] if there are none."""
+    text = re.sub(r"\b(?:one|any) or more of\b", "any of", text, flags=re.I)
+    match = re.search(r"([^;:.()]+?),?\s+or\s+([^,;:.()]+)", text, re.I)
+    if not match:
+        return []
+    first, *rest = match.group(1).split(",")
+    items = [_LIST_START.sub("", first), *rest, _LIST_END.sub("", match.group(2))]
+    return [i.strip() for i in items if terms.words(i)]
+
+
+def meets_by_alternative(requirement: str, quote: str, missing: str, absent: list[str]) -> bool:
+    """The quote shows one of the choices, and all that's missing is the other choices."""
+    choices = alternatives(requirement)
+    shown = terms.vocabulary([quote])
+    if not any(not terms.missing_words(c, shown) for c in choices):
+        return False
+    others = terms.vocabulary(choices)
+    lacking = [missing, *absent]
+    return not re.search(r"\d", missing) and not any(terms.missing_words(m, others) for m in lacking)
 
 
 def check_judgment(raw: dict, requirement: Requirement, chunks: dict[str, Chunk],
@@ -219,7 +249,8 @@ def check_judgment(raw: dict, requirement: Requirement, chunks: dict[str, Chunk]
                 and t.lower() not in {x.lower() for x in requirement.terms}:
             requirement.terms.append(t)
 
-    eid = find_quote(quote, chunks, str(raw.get("best_evidence_id", "")).strip("[] ").upper())
+    eid = find_quote(quote, chunks, str(raw.get("best_evidence_id", "")).strip("[] ").upper(),
+                     requirement.text)
     if verdict != "gap" and not eid:
         # The model pointed at words that aren't in the evidence.
         return Judgment(requirement, "gap")
@@ -236,8 +267,9 @@ def check_judgment(raw: dict, requirement: Requirement, chunks: dict[str, Chunk]
             absent.append(t)
     absent.sort(key=requirement.terms.index)
     # "X or a similar Y" / "Docker, cloud, or Z": any one of them is enough.
-    alternatives = re.search(r"\bor\b", requirement.text, re.I) and len(absent) < len(requirement.terms)
-    if alternatives:
+    if meets_by_alternative(requirement.text, quote, missing, absent) and not _HEDGES.search(quote):
+        return Judgment(requirement, "strength", eid, quote)
+    if re.search(r"\bor\b", requirement.text, re.I) and len(absent) < len(requirement.terms):
         absent = []
     if verdict == "strength" and (absent or missing or _HEDGES.search(quote)):
         verdict = "partial"

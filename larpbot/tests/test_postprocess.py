@@ -151,3 +151,14 @@ def test_drops_leaked_verified_matches_section():
     text = "## Skills\nPython\n\n## Verified Matches\n- SQL -> \"SQL\"\n\n## Education\nB.S."
     out = clean("resume", text)
     assert "Verified" not in out and "## Education" in out and "Python" in out
+
+
+def test_drops_leaked_matches_without_a_heading():
+    text = "## Skills\nPython\n\n---\n*VERIFIED MATCHES*\n- SQL: \"SQL\""
+    assert clean("resume", text) == "## Skills\nPython"
+
+
+def test_header_repeated_at_the_bottom_is_removed():
+    from larpbot.postprocess import with_header
+    out = with_header("## Skills\nPython\n\nJo Doe\njo@example.com", "Jo Doe\njo@example.com\n\nSKILLS\nPython")
+    assert out.count("Jo Doe") == 1 and out.count("jo@example.com") == 1

@@ -51,6 +51,28 @@ Task: produce the candidate's full resume, tailored to the posting.
   section heading.
 - Output the resume in Markdown only. No introduction before it, no notes after it."""
 
+SUMMARY = """You write the 2-sentence summary at the top of a resume.
+
+- Sentence 1: who the candidate is now, and the experience that best fits the TARGET JOB.
+- Sentence 2: one result copied from the RESUME, then the direction in CANDIDATE GOALS.
+- Use only facts and words from the RESUME. Never claim a skill, tool, or field because
+  the target job mentions it. Goals are wishes, not experience.
+- Never say how many years. Never write the candidate's name.
+- No "I", no buzzwords, no company name. Output only the two sentences."""
+
+EDIT_BULLET = """You edit ONE resume bullet so it speaks to ONE job requirement.
+
+Put the part of the bullet that matters most to the REQUIREMENT first. Use only the
+bullet's own words: keep every number, tool, and name, and add no new facts. Never copy
+a word from the REQUIREMENT that the bullet doesn't have.
+
+Examples:
+"Wrote a billing tool in Go that cut errors by 30%." -> "Cut errors by 30% by building a billing tool in Go."
+"Automated invoices with Excel, saving 4 hours a week." -> "Saved 4 hours a week by automating invoices with Excel."
+"""
+
+EDIT_STRICTER = """Your last try changed the facts. Only change the ORDER of the bullet's parts."""
+
 # ---------------------------------------------------------------------------
 # Critique subagents. Each one does a single narrow parsing job and answers in
 # JSON (see critique.py). Code, not the model, decides which section each

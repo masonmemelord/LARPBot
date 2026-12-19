@@ -14,7 +14,7 @@ lines the candidate actually meets, so there are fewer posting keywords to
 copy into claims (see claims.py).
 """
 
-from . import claims, critique, llm, postprocess, prompts, terms
+from . import claims, critique, llm, postprocess, prompts, tailor, terms
 from .chunking import Chunk, chunk_text
 from .config import MAX_CHUNK_CHARS, TOP_K
 from .retrieval import VectorIndex
@@ -121,7 +121,10 @@ def build_section(
     words = claims.guard_words(posting, candidate_texts, crit.posting_terms if crit else [])
     text, notes = claims.guard(text, words, format_evidence(evidence), goals)
 
+    edits: list[str] = []
     if name == "resume":
+        targets = [j.requirement.text for j in crit.judgments] if crit else []
+        text, edits = tailor.tailor(text, resume, posting, goals, targets)
         text = postprocess.with_header(text, resume)
     sources = [resume, *extras, posting, goals, candidate]
     titles = postprocess.entry_titles(resume, MAX_CHUNK_CHARS) if name == "resume" else []
@@ -130,7 +133,7 @@ def build_section(
         title = next((line.strip() for line in posting.splitlines() if line.strip()), "")
         known = [*candidate_texts, posting, goals, candidate, SECTIONS[name][1]]
         found += claims.invented_detail_warnings(text, known, title)
-    return text, found
+    return text, found + edits
 
 
 def build_critique_section(

@@ -140,3 +140,28 @@ def test_rescue_ignores_made_up_quotes(monkeypatch):
                         lambda *a, **k: {"copied_line": "deployed containers to AWS", "shows_it": "yes"})
     critique.rescue(j, ["E1"], chunks)
     assert j.verdict == "gap"
+
+
+def _judge(text, **raw):
+    chunks = {"E1": Chunk("Python, SQL, Git, A/B testing", "skills"), "E2": Chunk("github.com/someone", "")}
+    raw = {"asked_for": [], "best_evidence_id": "E1", "missing": "", "verdict": "strength", **raw}
+    return check_judgment(raw, Requirement(text), chunks, terms.vocabulary(c.text for c in chunks.values()))
+
+
+def test_one_word_quote_counts_only_if_the_requirement_names_it():
+    assert _judge("Experience with Git", copied_quote="Git").verdict == "strength"
+    assert _judge("Experience with Docker", copied_quote="Git").verdict == "gap"
+    assert find_quote("git", {"E2": Chunk("github.com/someone")}, asked="Git") == ""
+
+
+def test_one_of_several_choices_is_a_strength():
+    text = "Proficiency in one or more of C++, Python, or JavaScript"
+    assert critique.alternatives(text) == ["C++", "Python", "JavaScript"]
+    assert _judge(text, copied_quote="Python, SQL", missing="C++, JavaScript", verdict="partial").verdict == "strength"
+
+
+def test_choices_do_not_excuse_other_missing_parts():
+    text = "Python or Java and Kubernetes"
+    assert _judge(text, copied_quote="Python, SQL", missing="Kubernetes", verdict="partial").verdict == "partial"
+    text = "5+ years of Python or Java"
+    assert _judge(text, copied_quote="Python, SQL", missing="5+ years", verdict="partial").verdict == "partial"

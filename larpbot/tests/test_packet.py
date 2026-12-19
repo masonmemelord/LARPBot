@@ -6,7 +6,7 @@ from larpbot.packet import SECTIONS, build_section
 
 
 def test_every_section_builds(monkeypatch):
-    monkeypatch.setattr(llm, "chat", lambda system, user, temperature=0.3: "## Summary\nReached 92%.")
+    monkeypatch.setattr(llm, "chat", lambda system, user, temperature=0.3: "## Experience\n- Reached 92%.")
     resume = "Jordan Rivera\nAustin, TX\n\nEXPERIENCE\nData Analyst, Northwind (2023)\n- Built it."
     for name in SECTIONS:
         text, found = build_section(name, "Posting", "Goals", [], resume, [], "Jordan Rivera")

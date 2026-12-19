@@ -79,15 +79,21 @@ _SELF_COUNT = re.compile(r"\s*\(\s*~?\d+\s*(?:words?|characters?|chars?)\s*\)", 
 _LEAKED_SECTION = re.compile(r"^#{1,6}\s*\**\s*(verified matches|evidence|job posting|candidate goals)\b", re.I)
 
 
+# The same leak without a heading: "*VERIFIED MATCHES*" on a line of its own.
+_LEAKED_LINE = re.compile(r"^[\s*_]*verified matches[\s*_:]*$", re.I)
+
+
 def drop_leaked_sections(text: str) -> str:
     """Remove a "## Verified Matches" (etc.) section, up to the next heading."""
     out, skipping = [], False
     for line in text.splitlines():
         if _HEADING.match(line):
             skipping = bool(_LEAKED_SECTION.match(line))
+        elif _LEAKED_LINE.match(line):
+            skipping = True
         if not skipping:
             out.append(line)
-    return "\n".join(out).strip()
+    return re.sub(r"\n\s*---\s*$", "", "\n".join(out).strip()).strip()
 
 
 def clean(section: str, text: str, name: str = "") -> str:
@@ -138,6 +144,10 @@ def resume_header(resume: str) -> str:
 
 def with_header(resume_text: str, resume: str) -> str:
     header = resume_header(resume)
+    # The model sometimes writes the header anyway, even at the bottom.
+    repeated = {line.strip() for line in header.splitlines()}
+    resume_text = "\n".join(l for l in resume_text.splitlines()
+                            if not l.strip() or l.strip("#* ") not in repeated).strip()
     return f"{header}\n\n{resume_text}" if header else resume_text
 
 
