@@ -255,7 +255,16 @@ def check_judgment(raw: dict, requirement: Requirement, chunks: dict[str, Chunk]
         # The model pointed at words that aren't in the evidence.
         return Judgment(requirement, "gap")
     if verdict == "gap":
-        return Judgment(requirement, "gap")
+        # The judge copied "A/B testing" for "experiment design" and still said
+        # gap, depending only on chunk order. If its own verified quote shows
+        # part of the requirement (terms.RELATED), that's a partial match.
+        # Never a strength: code only raises a gap this far.
+        quote_vocab = terms.vocabulary([quote])
+        shown = terms.related_shown(requirement.text, quote_vocab) if eid else {}
+        if not shown:
+            return Judgment(requirement, "gap")
+        verdict = "partial"
+        missing = _drop_shown(missing, quote_vocab)
 
     # Key terms of the requirement that appear nowhere in the candidate's files.
     # One entry per missing word: "Postgres" and "Postgres warehouse" -> "Postgres".
@@ -276,6 +285,13 @@ def check_judgment(raw: dict, requirement: Requirement, chunks: dict[str, Chunk]
     return Judgment(requirement, verdict, eid, quote, missing, absent_terms=absent)
 
 
+def _drop_shown(missing: str, quote_vocab: set[str]) -> str:
+    """Take out of the judge's "missing" list what its quote does show:
+    "experiment design, precision, AUC" with quote "A/B testing" -> "precision, AUC"."""
+    parts = [p.strip() for p in re.split(r",\s*|\s+and\s+", missing) if p.strip()]
+    return ", ".join(p for p in parts if terms.missing_words(p, quote_vocab))
+
+
 def capitalized_names(text: str) -> list[str]:
     """Capitalized words after the first: tool and product names like "Postgres"."""
     found = []
@@ -293,12 +309,30 @@ def _judge_message(requirement: Requirement, ids: list[str], chunks: dict[str, C
 
 # --- Step 3: skills shown in other words ------------------------------------------
 # The term check is word-level, and so is a 4B judge, mostly: "A/B testing" never
-# matches "experiment design", "Airflow" never matches "data pipelines". A narrow
-# subagent looks for each such term in other words; code checks its quote is real.
+# matches "experiment design", "Airflow" never matches "data pipelines". The
+# related-terms map (terms.RELATED) settles the pairs it knows, with no LLM call;
+# a narrow subagent looks for the rest in other words, and code checks its quote.
+
+def find_by_map(term: str, ids: list[str], chunks: dict[str, Chunk]) -> tuple[str, str]:
+    """(evidence ID, quote) of a line that shows `term` through terms.RELATED, or
+    ("", ""). Instant, so the subagent below only gets what the map can't settle.
+    From a skills list, only the item: "A/B testing", not the whole line."""
+    for eid in ids:
+        for line in chunks[eid].text.splitlines():
+            line = re.sub(r"^\s*[-*•]\s*", "", line).strip()
+            items = re.split(r"[,;]\s*", line)
+            for piece in (items if len(items) >= 4 else [line]):
+                if piece and terms.related_shown(term, terms.vocabulary([piece])):
+                    return eid, piece  # copied from the chunk, so it's really there
+    return "", ""
+
 
 def find_reworded(term: str, requirement: Requirement, ids: list[str],
                   chunks: dict[str, Chunk]) -> tuple[str, str]:
     """(evidence ID, quote) of a line that shows `term` in other words, or ("", "")."""
+    eid, quote = find_by_map(term, ids, chunks)
+    if eid:
+        return eid, quote
     evidence = "\n\n".join(f"[{eid}] ({chunks[eid].section or 'General'})\n{chunks[eid].text}" for eid in ids)
     message = f"SKILL: {term}\n(from the job requirement: {requirement.text})\n\nEVIDENCE:\n{evidence}"
     try:
@@ -411,6 +445,17 @@ def to_markdown(judgments: list[Judgment]) -> str:
 
 # --- The whole thing ------------------------------------------------------------------
 
+def search_text(requirement: Requirement, candidate_vocab: set[str]) -> str:
+    """The requirement plus the candidate's own words for what it asks.
+
+    The posting says "experiment design", the resume says "A/B testing", and
+    the embedding model barely connects the two (it ranked the A/B testing
+    chunk 4th of 8). Adding "A/B testing" to the query fixes that.
+    """
+    found = [w for ws in terms.related_shown(requirement.text, candidate_vocab).values() for w in ws]
+    return f"{requirement.text} ({', '.join(dict.fromkeys(found))})" if found else requirement.text
+
+
 def run(posting: str, index: VectorIndex, evidence: list[tuple[Chunk, float]], candidate_texts: list[str]):
     """Generator: yields progress messages, returns a Critique.
 
@@ -424,11 +469,17 @@ def run(posting: str, index: VectorIndex, evidence: list[tuple[Chunk, float]], c
         return Critique([], "Couldn't find any requirements in the posting.")
 
     candidate_vocab = terms.vocabulary(candidate_texts)
-    queries = llm.embed([r.text for r in requirements], kind="query")
+    queries = llm.embed([search_text(r, candidate_vocab) for r in requirements], kind="query")
+
+    # The judge sees its chunks in the order they appear in the candidate's
+    # files, not by score: with the same 3 chunks and the same quote, the 4B
+    # judge said "partial" in one order and "gap" in another, so a retrieval
+    # tweak that only reshuffled them flipped the verdict.
+    position = {id(c): n for n, c in enumerate(index.chunks)}
 
     def ids_for(results) -> list[str]:
         ids = []
-        for chunk, score in results:
+        for chunk, score in sorted(results, key=lambda hit: position[id(hit[0])]):
             pos = next((n for n, (c, _s) in enumerate(evidence) if c is chunk), None)
             if pos is None:
                 evidence.append((chunk, score))
@@ -453,7 +504,8 @@ def run(posting: str, index: VectorIndex, evidence: list[tuple[Chunk, float]], c
     todo = sorted({t for j in judgments for t in rescue_terms(j)})
     term_ids = {}
     if todo:
-        for term, vector in zip(todo, llm.embed(todo, kind="query")):
+        queries = [search_text(Requirement(t), candidate_vocab) for t in todo]
+        for term, vector in zip(todo, llm.embed(queries, kind="query")):
             term_ids[term] = ids_for(index.search(vector, TERM_K))
     for j, ids in zip(judgments, judged_ids):
         rescue(j, ids, {f"E{n}": c for n, (c, _s) in enumerate(evidence, start=1)}, term_ids)

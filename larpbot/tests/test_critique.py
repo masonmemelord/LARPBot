@@ -118,18 +118,34 @@ def test_never_mentioned_lists_each_missing_word_once():
     assert "Missing: monitoring. Never mentioned in your files: Postgres." in to_markdown([j])
 
 
-def test_rescue_finds_skills_shown_in_other_words(monkeypatch):
-    chunks = {"E1": Chunk("Python, SQL, A/B testing, statistics", "Skills")}
-    req = critique.Requirement("Comfort with experiment design and AUC", terms=["experiment design", "AUC"])
+def test_rescue_asks_the_subagent_for_what_the_map_does_not_know(monkeypatch):
+    chunks = {"E1": Chunk("Python, SQL, difference-in-differences studies, statistics", "Skills")}
+    req = critique.Requirement("Comfort with causal inference and AUC", terms=["causal inference", "AUC"])
     j = critique.Judgment(req, "gap")
 
     def fake(system, user, schema, **_):
-        if "SKILL: experiment design" in user:
-            return {"copied_line": "A/B testing, statistics", "shows_it": "yes"}
+        if "SKILL: causal inference" in user:
+            return {"copied_line": "difference-in-differences studies, statistics", "shows_it": "yes"}
         return {"copied_line": "Python", "shows_it": "yes"}  # one word: not a real quote
     monkeypatch.setattr(critique.llm, "chat_json", fake)
     critique.rescue(j, ["E1"], chunks)
-    assert j.verdict == "partial" and j.quote == "A/B testing, statistics" and j.missing == "AUC"
+    assert j.verdict == "partial" and j.quote == "difference-in-differences studies, statistics"
+    assert j.missing == "AUC"
+
+
+def test_rescue_uses_the_map_before_the_subagent(monkeypatch):
+    chunks = {"E1": Chunk("Python, SQL, A/B testing, statistics", "Skills")}
+    req = critique.Requirement("Comfort with experiment design and AUC", terms=["experiment design", "AUC"])
+    j = critique.Judgment(req, "gap")
+    asked = []
+
+    def fake(system, user, schema, **_):
+        asked.append(user.splitlines()[0])
+        return {"copied_line": "", "shows_it": "no"}
+    monkeypatch.setattr(critique.llm, "chat_json", fake)
+    critique.rescue(j, ["E1"], chunks)
+    assert j.verdict == "partial" and j.quote == "A/B testing" and j.missing == "AUC"
+    assert asked == ["SKILL: AUC"]  # experiment design was settled by the map
 
 
 def test_rescue_ignores_made_up_quotes(monkeypatch):
@@ -165,3 +181,27 @@ def test_choices_do_not_excuse_other_missing_parts():
     assert _judge(text, copied_quote="Python, SQL", missing="Kubernetes", verdict="partial").verdict == "partial"
     text = "5+ years of Python or Java"
     assert _judge(text, copied_quote="Python, SQL", missing="5+ years", verdict="partial").verdict == "partial"
+
+
+SKILLS = {"E3": Chunk("Python, SQL, pandas, scikit-learn, numpy, Airflow, Tableau, Git, statistics, A/B testing",
+                      "skills")}
+EXPERIMENTS = "Comfort with experiment design and evaluation metrics (precision/recall, AUC)"
+
+
+def test_gap_with_a_quote_that_shows_the_requirement_becomes_partial():
+    # The judge copied "A/B testing" for experiment design, then said gap.
+    raw = {"best_evidence_id": "E3", "copied_quote": "A/B testing",
+           "missing": "experiment design, precision, recall, AUC", "verdict": "gap"}
+    j = check_judgment(raw, Requirement(EXPERIMENTS), SKILLS, terms.vocabulary([SKILLS["E3"].text]))
+    assert j.verdict == "partial" and j.evidence_id == "E3"
+    assert j.missing == "precision, recall, AUC"
+
+
+def test_gap_stays_a_gap_without_a_related_quote():
+    unrelated = judge({"best_evidence_id": "E1", "copied_quote": "Automated weekly reporting with SQL",
+                       "missing": "Docker", "verdict": "gap"}, "Experience with Docker")
+    assert unrelated.verdict == "gap"
+    made_up = check_judgment({"best_evidence_id": "E3", "copied_quote": "ran A/B tests weekly",
+                              "missing": "", "verdict": "gap"},
+                             Requirement(EXPERIMENTS), SKILLS, terms.vocabulary([SKILLS["E3"].text]))
+    assert made_up.verdict == "gap"
