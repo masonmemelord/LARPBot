@@ -210,7 +210,16 @@ def check_judgment(raw: dict, requirement: Requirement, chunks: dict[str, Chunk]
         # The model pointed at words that aren't in the evidence.
         return Judgment(requirement, "gap")
     if verdict == "gap":
-        return Judgment(requirement, "gap")
+        # The judge copied "A/B testing" for "experiment design" and still said
+        # gap, depending only on chunk order. If its own verified quote shows
+        # part of the requirement (terms.RELATED), that's a partial match.
+        # Never a strength: code only raises a gap this far.
+        quote_vocab = terms.vocabulary([quote])
+        shown = terms.related_shown(requirement.text, quote_vocab) if eid else {}
+        if not shown:
+            return Judgment(requirement, "gap")
+        verdict = "partial"
+        missing = _drop_shown(missing, quote_vocab)
 
     # Key terms of the requirement that appear nowhere in the candidate's files.
     # One entry per missing word: "Postgres" and "Postgres warehouse" -> "Postgres".
@@ -228,6 +237,13 @@ def check_judgment(raw: dict, requirement: Requirement, chunks: dict[str, Chunk]
     if verdict == "strength" and (absent or missing or _HEDGES.search(quote)):
         verdict = "partial"
     return Judgment(requirement, verdict, eid, quote, missing, absent_terms=absent)
+
+
+def _drop_shown(missing: str, quote_vocab: set[str]) -> str:
+    """Take out of the judge's "missing" list what its quote does show:
+    "experiment design, precision, AUC" with quote "A/B testing" -> "precision, AUC"."""
+    parts = [p.strip() for p in re.split(r",\s*|\s+and\s+", missing) if p.strip()]
+    return ", ".join(p for p in parts if terms.missing_words(p, quote_vocab))
 
 
 def capitalized_names(text: str) -> list[str]:
@@ -305,6 +321,17 @@ def to_markdown(judgments: list[Judgment]) -> str:
 
 # --- The whole thing ------------------------------------------------------------------
 
+def search_text(requirement: Requirement, candidate_vocab: set[str]) -> str:
+    """The requirement plus the candidate's own words for what it asks.
+
+    The posting says "experiment design", the resume says "A/B testing", and
+    the embedding model barely connects the two (it ranked the A/B testing
+    chunk 4th of 8). Adding "A/B testing" to the query fixes that.
+    """
+    found = [w for ws in terms.related_shown(requirement.text, candidate_vocab).values() for w in ws]
+    return f"{requirement.text} ({', '.join(dict.fromkeys(found))})" if found else requirement.text
+
+
 def run(posting: str, index: VectorIndex, evidence: list[tuple[Chunk, float]], candidate_texts: list[str]):
     """Generator: yields progress messages, returns a Critique.
 
@@ -318,13 +345,20 @@ def run(posting: str, index: VectorIndex, evidence: list[tuple[Chunk, float]], c
         return Critique([], "Couldn't find any requirements in the posting.")
 
     candidate_vocab = terms.vocabulary(candidate_texts)
-    queries = llm.embed([r.text for r in requirements], kind="query")
+    queries = llm.embed([search_text(r, candidate_vocab) for r in requirements], kind="query")
+
+    # The judge sees its chunks in the order they appear in the candidate's
+    # files, not by score: with the same 3 chunks and the same quote, the 4B
+    # judge said "partial" in one order and "gap" in another, so a retrieval
+    # tweak that only reshuffled them flipped the verdict.
+    position = {id(c): n for n, c in enumerate(index.chunks)}
 
     judgments = []
     for i, (requirement, query) in enumerate(zip(requirements, queries), start=1):
         yield f"Checking requirement {i} of {len(requirements)}..."
         ids = []
-        for chunk, score in index.search(query, PER_REQUIREMENT_K):
+        found = index.search(query, PER_REQUIREMENT_K)
+        for chunk, score in sorted(found, key=lambda hit: position[id(hit[0])]):
             pos = next((n for n, (c, _s) in enumerate(evidence) if c is chunk), None)
             if pos is None:
                 evidence.append((chunk, score))

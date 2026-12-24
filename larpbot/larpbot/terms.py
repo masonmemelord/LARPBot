@@ -27,7 +27,7 @@ proficient skills skill work working worked hands-on hands bonus plus nice
 similar related relevant including include includes like using use used
 least minimum preferred required requirement requirements responsibilities
 team teams role job candidate ideal looking join you'll we're you're help
-build building built make making
+build building built make making results
 """.split())
 
 _TOKEN = re.compile(r"[a-z0-9][a-z0-9+#.'\-]*[a-z0-9+#]|[a-z0-9]")
@@ -53,8 +53,53 @@ ABBREVIATIONS = {
 }
 
 
-def vocabulary(texts) -> set[str]:
-    vocab = set()
+# What a posting asks for -> words in the candidate's files that show it.
+# One way only: "A/B testing" shows experiment design, but a resume that says
+# "experiment design" hasn't shown A/B testing. Keep entries concrete: a loose
+# pair ("monitor" <- "dashboard") would let a requirement pass that wasn't met.
+# Keys match on word endings like everything else ("evaluation" = "evaluate").
+# Phrases match whole words, plus a plural/verb ending ("kpi" finds "KPIs").
+RELATED = {
+    "experiment design": ["a/b test", "ab test", "split test", "controlled experiment",
+                          "randomized trial", "hypothesis test"],
+    "experimentation": ["a/b test", "ab test", "split test", "controlled experiment"],
+    "metrics": ["kpi", "okr"],
+    "evaluation": ["accuracy", "precision", "recall", "f1", "auc", "roc", "cross-validation",
+                   "rmse", "mae", "holdout"],
+    "train": ["regression", "classifier", "random forest", "gradient boosting", "xgboost",
+              "neural network", "fine-tune", "fine-tuning", "forecasting model"],
+    "pipelines": ["airflow", "etl", "elt", "dagster", "prefect", "luigi", "dbt", "kafka", "spark"],
+    "deploy": ["shipped", "launched", "in production"],
+    "monitor": ["alerting", "observability", "drift detection", "grafana", "datadog", "prometheus"],
+    "explain": ["presented", "presentation"],
+    "stakeholders": ["managers", "vp", "executive", "leadership", "director", "clients"],
+    "non-technical": ["managers", "vp", "executive", "leadership", "director", "clients"],
+    "cloud": ["aws", "gcp", "azure", "amazon web services", "google cloud", "ec2", "s3", "cloud run"],
+    "docker": ["container", "kubernetes", "k8s"],
+    "ml library": ["scikit-learn", "pytorch", "tensorflow", "keras", "xgboost", "lightgbm"],
+    "sql": ["postgres", "postgresql", "mysql", "sqlite", "bigquery", "snowflake", "redshift"],
+    "python": ["pandas", "numpy", "scikit-learn", "pytorch", "tensorflow"],
+    "healthcare": ["hospital", "clinic", "clinical", "patient", "medical", "ehr"],
+}
+
+_RELATED_PATTERNS = {
+    concept: [re.compile(r"(?<![a-z0-9])" + re.escape(p) + r"(?:s|es|d|ed|ing)?(?![a-z0-9])")
+              for p in phrases]
+    for concept, phrases in RELATED.items()
+}
+
+
+class Vocabulary(set):
+    """The words of some texts, plus `shown`: each RELATED concept the texts
+    show, mapped to the words that show it ({"metrics": ["kpis"]})."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.shown: dict[str, list[str]] = {}
+
+
+def vocabulary(texts) -> Vocabulary:
+    vocab = Vocabulary()
     for text in texts:
         if not text:
             continue
@@ -65,7 +110,28 @@ def vocabulary(texts) -> set[str]:
                 vocab.add(short)
             elif short in vocab:
                 vocab.update(long.split())
+        for concept, patterns in _RELATED_PATTERNS.items():
+            for pattern in patterns:
+                for m in pattern.finditer(lowered):
+                    found = vocab.shown.setdefault(concept, [])
+                    if m.group() not in found:
+                        found.append(m.group())
     return vocab
+
+
+def _concept_spans(term_words: list[str], concept: str) -> list[range]:
+    """Where `concept`'s words appear, in order, among `term_words`."""
+    cw = words(concept)
+    return [range(i, i + len(cw)) for i in range(len(term_words) - len(cw) + 1)
+            if all(same_word(a, b) for a, b in zip(term_words[i:i + len(cw)], cw))]
+
+
+def related_shown(term: str, vocab: set[str]) -> dict[str, list[str]]:
+    """The RELATED concepts in `term` that `vocab`'s texts show, with the words
+    that show them: "experiment design" -> {"experiment design": ["a/b testing"]}."""
+    shown = getattr(vocab, "shown", {})
+    term_words = words(term)
+    return {c: found for c, found in shown.items() if _concept_spans(term_words, c)}
 
 
 # Endings that don't change what a word is about: "deploy" / "deployed" /
@@ -97,8 +163,11 @@ def has_word(vocab: set[str], word: str) -> bool:
 
 
 def missing_words(term: str, vocab: set[str]) -> list[str]:
-    """The content words of `term` that never appear in `vocab`."""
-    return [w for w in words(term) if not has_word(vocab, w)]
+    """The content words of `term` that never appear in `vocab`, and aren't
+    part of a RELATED concept the vocabulary's texts show."""
+    term_words = words(term)
+    covered = {i for c in getattr(vocab, "shown", {}) for span in _concept_spans(term_words, c) for i in span}
+    return [w for i, w in enumerate(term_words) if i not in covered and not has_word(vocab, w)]
 
 
 def mentions(text: str, word: str) -> bool:

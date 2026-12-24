@@ -116,3 +116,27 @@ def test_never_mentioned_lists_each_missing_word_once():
               ["Postgres warehouse", "Postgres", "monitoring"])
     assert j.absent_terms == ["Postgres", "monitoring"]
     assert "Missing: monitoring. Never mentioned in your files: Postgres." in to_markdown([j])
+
+
+SKILLS = {"E3": Chunk("Python, SQL, pandas, scikit-learn, numpy, Airflow, Tableau, Git, statistics, A/B testing",
+                      "skills")}
+EXPERIMENTS = "Comfort with experiment design and evaluation metrics (precision/recall, AUC)"
+
+
+def test_gap_with_a_quote_that_shows_the_requirement_becomes_partial():
+    # The judge copied "A/B testing" for experiment design, then said gap.
+    raw = {"best_evidence_id": "E3", "copied_quote": "A/B testing",
+           "missing": "experiment design, precision, recall, AUC", "verdict": "gap"}
+    j = check_judgment(raw, Requirement(EXPERIMENTS), SKILLS, terms.vocabulary([SKILLS["E3"].text]))
+    assert j.verdict == "partial" and j.evidence_id == "E3"
+    assert j.missing == "precision, recall, AUC"
+
+
+def test_gap_stays_a_gap_without_a_related_quote():
+    unrelated = judge({"best_evidence_id": "E1", "copied_quote": "Automated weekly reporting with SQL",
+                       "missing": "Docker", "verdict": "gap"}, "Experience with Docker")
+    assert unrelated.verdict == "gap"
+    made_up = check_judgment({"best_evidence_id": "E3", "copied_quote": "ran A/B tests weekly",
+                              "missing": "", "verdict": "gap"},
+                             Requirement(EXPERIMENTS), SKILLS, terms.vocabulary([SKILLS["E3"].text]))
+    assert made_up.verdict == "gap"
